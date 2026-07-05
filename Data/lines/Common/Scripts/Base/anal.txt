@@ -267,6 +267,12 @@ ISFLAG:analSecond
 	ASK: who owns you @subTitle?
 	ISNOFLAGT:petPlay [you do @missTitle]
 	ISFLAGT:petPlay [*nuzzle your @missTitle*]
+	ISNOSETTING:prostateOrgasm GOTO:skipAnalEdge
+	you've earned a little more before you get to rest
+	keep that rhythm going and bring yourself right to the brink for me, no hands
+	ANALEDGE:3
+	edging from deep inside is its own special kind of torment isn't it
+	(skipAnalEdge)
 	good @boy, give your ass some rest
 	ISFLAGT:plug take out your plug GOTO:endOfAnal
 	ISFLAGT:dildo slide that dildo out of your ass slowly GOTO:endOfAnal

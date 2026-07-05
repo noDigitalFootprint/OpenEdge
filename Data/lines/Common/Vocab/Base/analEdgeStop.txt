@@ -1,0 +1,27 @@
+V>80:mood{
+	well done @subTitle, ease off your prostate now
+	that was impressive, let the edge fade from your hole
+	I was sure you were going to tip over from your ass alone
+}
+{
+	let that edge fade, ease off your prostate
+	stop pushing and let the edge settle
+	ease off your hole now
+	you can let the edge go
+	slow your hole down and let it pass
+	let the ache in your ass settle for a moment
+}
+ISFLAG:degrading
+{
+	ease off @subTitle, you don't get to finish from your hole yet
+	let go, I'm not done playing with that hole of yours
+}
+ISSETTING:humiliation
+{
+	let go before that hole makes you cum untouched, pathetic
+}
+V<30:mood
+{
+	at least you didn't fuck this up, ease off your hole
+	let go, I expected you to ruin it from your ass already
+}
