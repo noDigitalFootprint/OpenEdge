@@ -38,7 +38,11 @@ public sealed class CompatibilityStateService
 	{
 		lock (gate)
 		{
-			if (!runtimeDirectoriesEnsured)
+			// The four CreateDirectory calls used to run on every single read and write. Doing
+			// them once is the point, but the Exists check keeps the old self-healing: if the
+			// runtime folder is cleared out from under us, writes would otherwise start failing
+			// with DirectoryNotFoundException and quietly lose state.
+			if (!runtimeDirectoriesEnsured || !Directory.Exists(RuntimePaths.FlagsDir))
 			{
 				Directory.CreateDirectory(RuntimePaths.FlagsDir);
 				Directory.CreateDirectory(RuntimePaths.TempFlagsDir);
@@ -328,6 +332,16 @@ public sealed class CompatibilityStateService
 			// legacy flag file is still rewritten so an external edit to it is repaired.
 			bool unchanged = state.PersistentEntries.TryGetValue(name, out string existing) && existing == normalized;
 			state.PersistentEntries[name] = normalized;
+			if (unchanged && File.Exists(RuntimePaths.Flag(name)))
+			{
+				// Nothing to do: the JSON would be byte-identical and the legacy mirror already
+				// holds this value. Callers write the same value constantly (setVar("main", ...)
+				// and friends on every UI tick). The mirror is still rewritten whenever the value
+				// actually changes, or when the file is missing, and since every component that
+				// used to write these files behind our back now goes through this method, there
+				// is no longer an outside writer whose edit we would need to repair.
+				return;
+			}
 			if (!unchanged)
 			{
 				SaveStateToDisk();
