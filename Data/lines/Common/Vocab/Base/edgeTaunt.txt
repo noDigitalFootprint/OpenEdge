@@ -51,3 +51,13 @@ ISFLAG:findom
 { 
 closer now, or I'm taking tribute
 }
+ISFLAG:quickshot
+{
+	hold it, I know exactly how hard this is for you
+	you're already shaking and we've barely started
+	this is the part you always fail, @subTitle
+	every second you hold on is a second longer than you managed last time
+	don't you dare tip over, not again
+	your @cock is twitching like it's about to give up on you
+	most @boys could sit here for an hour, you can't manage minutes
+}

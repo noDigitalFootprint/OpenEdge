@@ -15,3 +15,11 @@ ISFLAG:degrading
 	increase your pace @subTitle
 	stroke faster @subTitle 
 }
+ISFLAG:quickshot
+{
+	faster, let's find out how little you can take
+	speed up, I want to know your record
+	faster quickshot, prove me wrong for once
+	hurry up, you'll be finished soon enough either way
+	stroke faster, there isn't much of you left to ruin
+}
