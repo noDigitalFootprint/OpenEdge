@@ -476,7 +476,9 @@ public partial class Page1 : Page, IComponentConnector
 		base.NavigationService.Navigate(homeworkScreen);
 		if (strokePage.getFlagTimeDays("tasksGiven") >= 1 || !File.Exists(RuntimePaths.Flag("tasksGiven")))
 		{
-			File.WriteAllText(RuntimePaths.Flag("tasksGiven"), DateTime.Now.ToString());
+			// setPersistentFlag stamps the same DateTime.Now but keeps the canonical store in
+			// step, so the getFlagTimeDays check on the line above sees this write next time.
+			strokePage.setPersistentFlag("tasksGiven");
 			homeworkScreen.newShop();
 		}
 		saveOptions();

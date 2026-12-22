@@ -338,7 +338,18 @@ public partial class HomeworkScreen : Page, IComponentConnector
 		{
 			list.Add(item.taskAsString());
 		}
-		File.WriteAllText(RuntimePaths.Flag("favor"), totalCash.ToString() ?? "");
+		// Write through the canonical store, not just the flag file: MainWindow.getFavor() reads
+		// "favor" via getVar, so a direct file write left the session showing and spending a
+		// stale balance. Fall back to the raw file rather than dropping the balance entirely.
+		string favorValue = totalCash.ToString() ?? "";
+		if (optionsPage?.strokePage != null)
+		{
+			optionsPage.strokePage.setVar("favor", favorValue);
+		}
+		else
+		{
+			File.WriteAllText(RuntimePaths.Flag("favor"), favorValue);
+		}
 		File.WriteAllLines(RuntimePaths.TasksFile, list);
 	}
 
@@ -377,12 +388,14 @@ public partial class HomeworkScreen : Page, IComponentConnector
 		if (File.Exists(RuntimePaths.Flag("favor")))
 		{
 			string text = File.ReadAllText(RuntimePaths.Flag("favor"));
-			if (text.Length > 0)
+			if (int.TryParse(text, out int savedCurrency))
 			{
-				setCurrency(int.Parse(text));
+				setCurrency(savedCurrency);
 			}
 			else
 			{
+				// An empty or damaged favor file used to throw out of loadTasks and take the
+				// whole homework screen with it.
 				setCurrency(5);
 			}
 		}

@@ -93,11 +93,20 @@ public partial class FrameWindow : Window, IComponentConnector
 		myFrame.NavigationService.Navigate(page1);
 	}
 
-	private static void NormalizeEdgeHoldRecord()
+	// Scripts read this with GETVAR:edgeHoldRecord, which comes from the canonical store, so
+	// rewriting only the flag file left the un-normalized "12,34" in place for every reader and
+	// the normalization did nothing.
+	private void NormalizeEdgeHoldRecord()
 	{
-		if (File.Exists(RuntimePaths.Flag("edgeHoldRecord")))
+		string current = compatibilityStateService.GetPersistentValue("edgeHoldRecord");
+		if (string.IsNullOrEmpty(current))
 		{
-			File.WriteAllText(RuntimePaths.Flag("edgeHoldRecord"), File.ReadAllText(RuntimePaths.Flag("edgeHoldRecord")).Split(',')[0]);
+			return;
+		}
+		string normalized = current.Split(',')[0];
+		if (normalized != current)
+		{
+			compatibilityStateService.SetPersistentValue("edgeHoldRecord", normalized);
 		}
 	}
 
@@ -154,7 +163,8 @@ public partial class FrameWindow : Window, IComponentConnector
 		AllowSleep();
 		if (strokeScreen != null && strokeScreen.currentScript != null && !strokeScreen.getTFlag("closeWithoutSession"))
 		{
-			File.WriteAllText(RuntimePaths.Flag("failedSessionEnd"), DateTime.Now.ToString());
+			// Read back at startup via getFlagTimeDays, which goes through the canonical store.
+			strokeScreen.setPersistentFlag("failedSessionEnd");
 		}
 		if (File.Exists(RuntimePaths.TempFlag("open")))
 		{

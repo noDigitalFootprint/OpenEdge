@@ -24,6 +24,17 @@ public partial class Bluetooth : Page, IComponentConnector
 
 	private bool launchOn;
 
+	// Retrying forever is deliberate - it is how the app picks up Intiface when the user starts
+	// it later, and there is no manual reconnect button. What was wrong was the shape of it: a
+	// flat one-second hot loop allocating a connector every pass, and ButtPlugServer_Disconnected
+	// starting a SECOND loop without ever unsubscribing, so every reconnect cycle multiplied the
+	// number of concurrent loops. Now one loop at a time, backing off to half a minute.
+	private const int ConnectRetryFloorMs = 1000;
+
+	private const int ConnectRetryCeilingMs = 30000;
+
+	private bool connectLoopRunning;
+
 	public Bluetooth()
 	{
 		InitializeComponent();
@@ -105,6 +116,10 @@ public partial class Bluetooth : Page, IComponentConnector
 	private void ButtPlugServer_Disconnected(object sender, EventArgs e)
 	{
 		setBtText("disconnected, did you shut down IC?");
+		if (sender is ButtplugWebsocketConnector disconnected)
+		{
+			disconnected.Disconnected -= ButtPlugServer_Disconnected;
+		}
 		Task.Run((Action)connectToIC);
 	}
 
@@ -116,32 +131,64 @@ public partial class Bluetooth : Page, IComponentConnector
 		});
 	}
 
-	private async void connectToIC()
+	private void connectToIC()
 	{
-		try
+		if (connectLoopRunning)
 		{
+			return;
+		}
+		connectLoopRunning = true;
+		Task.Run(async delegate
+		{
+			try
+			{
+				await connectToICLoop();
+			}
+			finally
+			{
+				connectLoopRunning = false;
+			}
+		});
+	}
+
+	private async Task connectToICLoop()
+	{
+		int delayMs = ConnectRetryFloorMs;
+		while (true)
+		{
+			bool addressValid = true;
 			base.Dispatcher.Invoke(delegate
 			{
 				try
 				{
+					// Re-read each pass, so correcting the address in the box takes effect.
 					buttPlugServer = new ButtplugWebsocketConnector(new Uri(serverAddress.Text));
 				}
 				catch
 				{
+					addressValid = false;
 					btText.Text = "FAILED to connected to IC\n";
 				}
 			});
-			await client.ConnectAsync(buttPlugServer);
-			setBtText("SUCCESFULLY connected to IC");
-			buttPlugServer.Disconnected += ButtPlugServer_Disconnected;
-			await client.StartScanningAsync();
-			await Task.Delay(4000);
-			await client.StopScanningAsync();
-		}
-		catch
-		{
-			await Task.Delay(1000);
-			connectToIC();
+			if (addressValid)
+			{
+				try
+				{
+					await client.ConnectAsync(buttPlugServer);
+					setBtText("SUCCESFULLY connected to IC");
+					buttPlugServer.Disconnected -= ButtPlugServer_Disconnected;
+					buttPlugServer.Disconnected += ButtPlugServer_Disconnected;
+					await client.StartScanningAsync();
+					await Task.Delay(4000);
+					await client.StopScanningAsync();
+					return;
+				}
+				catch
+				{
+				}
+			}
+			await Task.Delay(delayMs);
+			delayMs = Math.Min(delayMs * 2, ConnectRetryCeilingMs);
 		}
 	}
 
