@@ -363,24 +363,32 @@ public partial class HomeworkScreen : Page, IComponentConnector
 				for (int i = 0; i < array.Length; i++)
 				{
 					string[] array2 = array[i].Split("|", StringSplitOptions.RemoveEmptyEntries);
+					// Hold the item this line actually produced. The code used to reach back for
+					// allHomework[Count - 1] instead, so a line that failed to parse either threw
+					// on an empty list (index -1, killing the whole task screen) or silently
+					// stamped the PREVIOUS task with this line's accepted time and started a
+					// second countdown on it.
+					Homework parsedHomework = null;
 					try
 					{
-						allHomework.Add(new Homework(this, array2[0], array2[1], int.Parse(array2[2]), TimeSpan.Parse(array2[3]), int.Parse(array2[4]), int.Parse(array2[5]), TimeSpan.Parse(array2[6]), int.Parse(array2[7])));
+						parsedHomework = new Homework(this, array2[0], array2[1], int.Parse(array2[2]), TimeSpan.Parse(array2[3]), int.Parse(array2[4]), int.Parse(array2[5]), TimeSpan.Parse(array2[6]), int.Parse(array2[7]));
+						allHomework.Add(parsedHomework);
 					}
 					catch
 					{
+						parsedHomework = null;
 					}
-					if (array2.Length > 8)
+					if (parsedHomework != null && array2.Length > 8)
 					{
 						try
 						{
-							allHomework[allHomework.Count - 1].acceptedMoment = DateTime.Parse(array2[8]);
+							parsedHomework.acceptedMoment = DateTime.Parse(array2[8]);
 						}
 						catch
 						{
-							allHomework[allHomework.Count - 1].acceptedMoment = DateTime.Now;
+							parsedHomework.acceptedMoment = DateTime.Now;
 						}
-						Task.Run((Action)allHomework[allHomework.Count - 1].timeLeft);
+						Task.Run((Action)parsedHomework.timeLeft);
 					}
 				}
 			}

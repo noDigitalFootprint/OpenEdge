@@ -192,7 +192,9 @@ public partial class Homework : Grid, IComponentConnector
 			base.Dispatcher.Invoke(delegate
 			{
 				timeRemainingOnTask.Text = (timeToFinish - stopwatch.Elapsed).ToString("hh\\:mm\\:ss");
-				progressBarRect.Width = (stopwatch.Elapsed + originalTimeToFinish - timeToFinish) / originalTimeToFinish * 200.0;
+				// Same guard as the amount-based branch: a zero-length task divides to Infinity
+				// here, and WPF rejects an infinite Width.
+				progressBarRect.Width = ((originalTimeToFinish > TimeSpan.Zero) ? ((stopwatch.Elapsed + originalTimeToFinish - timeToFinish) / originalTimeToFinish * 200.0) : 0.0);
 			});
 			if (stopwatch.Elapsed > timeToFinish)
 			{
@@ -208,13 +210,16 @@ public partial class Homework : Grid, IComponentConnector
 				{
 					originalAmount = amount;
 				}
-				progressBarRect.Width = (double)(originalAmount - amount) / (double)originalAmount * 200.0;
+				// originalAmount of 0 gives NaN or Infinity here, and WPF rejects an infinite Width.
+				progressBarRect.Width = ((originalAmount > 0) ? ((double)(originalAmount - amount) / (double)originalAmount * 200.0) : 0.0);
 			});
 		}
 		if (homeworkScreen.activeTask == this)
 		{
-			Thread.Sleep(100);
-			Task.Delay(100).ContinueWith(delegate
+			// Was Thread.Sleep(100) followed by Task.Delay(100): same 200ms cadence, but the
+			// sleep blocked a thread pool thread for half of every tick for as long as a task
+			// was active.
+			Task.Delay(200).ContinueWith(delegate
 			{
 				checkTimeConstant();
 			});

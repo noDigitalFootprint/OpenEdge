@@ -71,32 +71,57 @@ public partial class WriteTask : Page, IComponentConnector
 		Task.Run((Action)keepSettingNewMedia);
 	}
 
+	private readonly Random mediaRandom = new Random();
+
 	private void setNewMedia()
 	{
-		Random random = new Random();
+		Uri source;
 		if (lr.talkBaseClass.tags == "")
 		{
-			List<string> images = imgTagger.images;
-			images.AddRange(imgTagger.videos);
-			Uri source = new Uri(RuntimePaths.ResolveRuntimePath(images[random.Next(images.Count - 1)]));
-			focussedBg.Source = source;
-			blurredBg.Source = source;
+			// Build a local list. This used to assign imgTagger.images to a local and then
+			// AddRange the videos onto it, which appended every video into the tagger's own
+			// shared images list on each tick, growing it without bound.
+			List<string> candidates = new List<string>(imgTagger.images);
+			candidates.AddRange(imgTagger.videos);
+			if (candidates.Count == 0)
+			{
+				return;
+			}
+			source = new Uri(RuntimePaths.ResolveRuntimePath(candidates[mediaRandom.Next(candidates.Count)]));
 		}
 		else
 		{
-			Uri source2 = new Uri(imgTagger.allTaggedWith(lr.talkBaseClass.tags)[random.Next(imgTagger.allTaggedWith(lr.talkBaseClass.tags).Count - 1)]);
-			focussedBg.Source = source2;
-			blurredBg.Source = source2;
+			// Resolved once: this called allTaggedWith twice, and indexed with Count - 1, which
+			// threw on an empty result and could never pick the last entry.
+			List<string> tagged = imgTagger.allTaggedWith(lr.talkBaseClass.tags);
+			if (tagged == null || tagged.Count == 0)
+			{
+				return;
+			}
+			source = new Uri(tagged[mediaRandom.Next(tagged.Count)]);
 		}
+		focussedBg.Source = source;
+		blurredBg.Source = source;
 		mediaElement_OnMediaEnded(null, null);
 	}
 
 	private void keepSettingNewMedia()
 	{
-		base.Dispatcher.Invoke(setNewMedia);
-		Random random = new Random();
-		Thread.Sleep(10000 + random.Next(100000));
-		keepSettingNewMedia();
+		// Was direct recursion after a Thread.Sleep, so every tick added a stack frame and held
+		// a thread pool thread for the whole wait. An exception also killed the rotation for the
+		// rest of the session without surfacing anywhere.
+		try
+		{
+			base.Dispatcher.Invoke(setNewMedia);
+		}
+		catch (Exception ex)
+		{
+			SessionTraceLogger.Error("write-task", "could not set background media, continuing", ex);
+		}
+		Task.Delay(10000 + mediaRandom.Next(100000)).ContinueWith(delegate
+		{
+			keepSettingNewMedia();
+		});
 	}
 
 	private void mediaElement_OnMediaEnded(object sender, RoutedEventArgs e)
