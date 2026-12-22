@@ -224,7 +224,7 @@ ISNOSETTING:findom ISNOSETTINGDECLINED:findom V>10:totalTribute ISNOSETTING:wear
     either one's fine with me, all that I see is you handing over funds
     ASK: do you like it, handing over your hard earned cash to me?
     [no @missTitle]
-    so it's just been your @dick that's pushing you to hand over your belongings?
+    so it's just been your @cock that's pushing you to hand over your belongings?
     SETSETTING:findom,false
     GOTO:end
     [yes @missTitle]

@@ -392,7 +392,7 @@ SINGLE: let me mold that brain
 you weren't using it anyway
 I'll fashion it into something
 SINGLE: more fitting
-for a @gooner like you
+for a gooner like you
 GOTO:end
 
 (knelt)
@@ -1379,7 +1379,7 @@ do you want praise?
 then you'd better earn it
 focus on the spiral
 and let my words slip by
-be a good @puppy
+be a good @pup
 SNAP:
 and drop
 HYPNOSISPLUS:

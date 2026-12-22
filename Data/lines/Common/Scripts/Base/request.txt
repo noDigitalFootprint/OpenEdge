@@ -1,4 +1,4 @@
-START:{
+﻿START:{
 	ADDVAR:request,1 MOOD:-1 ISFLAGT:gag GOTO:noAsk
 	BIGGERTHAN:GETVAR:request,GETVAR:mood GOTO:noAsk
 	TIME:10 
@@ -49,6 +49,12 @@ V=-1:state
 	ADDVAR:request,7
 	GOTO:shortenSession1,shortenSession2,shortenSession3,shortenSession4,shortenSession5,shortenSession6
 
+(btOna)
+	ADDVAR:request,5
+	GOTO:btOna1,btOna2,btOna3,btOna4
+(btPlug)
+	ADDVAR:request,5
+	GOTO:btPlug1,btPlug2,btPlug3,btPlug4
 }
 //stroke
 V=0:state
@@ -121,6 +127,12 @@ V=1:state
 	ADDVAR:request,7
 	GOTO:shortenSession1,shortenSession2,shortenSession3,shortenSession4,shortenSession5,shortenSession6
 
+(btOna)
+	ADDVAR:request,5
+	GOTO:btOna1,btOna2,btOna3,btOna4
+(btPlug)
+	ADDVAR:request,5
+	GOTO:btPlug1,btPlug2,btPlug3,btPlug4
 }
 //anal
 V=2:state
@@ -139,6 +151,12 @@ V=2:state
 	ADDVAR:request,7
 	GOTO:shortenSession1,shortenSession2,shortenSession3,shortenSession4,shortenSession5,shortenSession6
 
+(btOna)
+	ADDVAR:request,5
+	GOTO:btOna1,btOna2,btOna3,btOna4
+(btPlug)
+	ADDVAR:request,5
+	GOTO:btPlug1,btPlug2,btPlug3,btPlug4
 }
 //vibe
 V=3:state
@@ -167,6 +185,9 @@ ISSETTING:wearingChastity [...let me take off my cage]
 (cumDenied)
 	ADDVAR:request,6
 	GOTO:cumDenied1,cumDenied3
+(btOna)
+	ADDVAR:request,5
+	GOTO:btOna1,btOna2,btOna3,btOna4
 }
 
 END:
