@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using OpenEdge;
 
 internal static class Program
@@ -14,6 +15,7 @@ internal static class Program
 		ResetHarnessRuntime();
 		Run("toggle settings mirror canonical and legacy state", ToggleSettingsMirrorCanonicalAndLegacyState);
 		Run("legacy flag writes promote canonical setting state", LegacyFlagWritesPromoteCanonicalSettingState);
+		Run("shipped script content is well formed", ShippedScriptContentIsWellFormed);
 		Run("quickshot policy judges a finish", QuickshotPolicyJudgesAFinish);
 		Run("quickshot policy spends a denial exactly once", QuickshotPolicySpendsADenialExactlyOnce);
 		Run("quickshot tag bridges legacy flag and setting", QuickshotTagBridgesLegacyFlagAndSetting);
@@ -112,6 +114,140 @@ internal static class Program
 		AssertTrue(registry.TryApplyLegacyFlagSet("gayNo"), "legacy gayNo flag should map");
 		AssertFalse(registry.IsEnabled("gay"), "gay should be disabled from legacy no flag");
 		AssertPersistentValue("settings.gay.enabled", "False");
+	}
+
+	// Header tokens LineReader.readRequirement actually recognises. Anything else FAILS OPEN -
+	// the block is allowed through unconditionally - so a typo'd condition silently stops gating
+	// with no error anywhere. That is how several shipped blocks ended up always visible.
+	private static readonly string[] ScriptHeaderPrefixes = new string[]
+	{
+		"START:", "END:", "EXTENDS:",
+		"ISFLAG:", "ISFLAGT:", "ISNOFLAG:", "ISNOFLAGT:",
+		"ISSETTING:", "ISNOSETTING:", "ISSETTINGASKED:", "ISSETTINGDECLINED:",
+		"ISNOSETTINGASKED:", "ISNOSETTINGDECLINED:", "SETTINGVALUEATLEAST:",
+		"ISCONTEXT:", "SETCONTEXTMEDIA:", "SETTAGGEDMEDIA:",
+		"TAG:", "IMGTAG:", "VIDTAG:",
+		"ANALSTAGE:", "ANALPREFERENCE:", "ISOUTSIDERULEACTIVE:", "ISNOOUTSIDERULEACTIVE:",
+		"SETTINGTEXTSET:", "SETTINGTEXTEMPTY:"
+	};
+
+	// ScriptStructuredPredicateEvaluator matches these whole, not as prefixes.
+	private static readonly HashSet<string> ScriptHeaderExactTokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+	{
+		"ISANALFIRSTDONE", "ISNOANALFIRSTDONE", "ISANALTRAININGDECLINED", "ISANALTRAINING",
+		"ISPETPLAYADVANCEDDECLINED", "ISNOPETPLAYADVANCEDDECLINED",
+		"ISPETPLAYADVANCED", "ISNOPETPLAYADVANCED", "ISLOBRUNTIMEON"
+	};
+
+	private static readonly string[] SettingKeyHeaderPrefixes = new string[]
+	{
+		"ISSETTING:", "ISNOSETTING:", "ISSETTINGASKED:", "ISSETTINGDECLINED:",
+		"ISNOSETTINGASKED:", "ISNOSETTINGDECLINED:"
+	};
+
+	private static void ShippedScriptContentIsWellFormed()
+	{
+		string repoRoot = FindRepoRoot();
+		string common = Path.Combine(repoRoot, "Data", "lines", "Common");
+		string scriptsDir = Path.Combine(common, "Scripts", "Base");
+		string vocabDir = Path.Combine(common, "Vocab", "Base");
+		AssertTrue(Directory.Exists(scriptsDir), "scripts folder should exist at " + scriptsDir);
+		AssertTrue(Directory.Exists(vocabDir), "vocab folder should exist at " + vocabDir);
+
+		HashSet<string> settingKeys = new HashSet<string>(CreateRegistry().GetDefinitions().Select((SettingDefinition d) => d.Key), StringComparer.Ordinal);
+		HashSet<string> vocabNames = new HashSet<string>(
+			Directory.GetFiles(vocabDir, "*.txt").Select(Path.GetFileNameWithoutExtension), StringComparer.OrdinalIgnoreCase);
+		Regex comparisonToken = new Regex(@"^[VHD][<>=]-?[0-9]+(\.[0-9]+)?:\S+$", RegexOptions.IgnoreCase);
+		Regex gotoToken = new Regex(@"GOTO:([A-Za-z0-9_,]+)");
+		Regex vocabToken = new Regex(@"@([A-Za-z]+)");
+		List<string> problems = new List<string>();
+
+		foreach (string file in Directory.GetFiles(scriptsDir, "*.txt").Concat(Directory.GetFiles(vocabDir, "*.txt")))
+		{
+			string name = Path.GetFileName(file);
+			// Mirror LineReader.filterScripts: tabs stripped, blank and "//" lines dropped.
+			string text = string.Join("\n", File.ReadAllLines(file)
+				.Where((string l) => l.Replace("\t", "") != "" && !l.Contains("//"))
+				.Select((string l) => l.Replace("\t", "").Trim()));
+			if (text.Count((char c) => c == '{') != text.Count((char c) => c == '}'))
+			{
+				problems.Add(name + ": unbalanced braces");
+				continue;
+			}
+			string[] parts = text.Split('{');
+			List<string[]> bodies = new List<string[]>();
+			List<string> conditions = new List<string>();
+			for (int i = 1; i < parts.Length; i++)
+			{
+				bodies.Add(parts[i].Split('}')[0].Split('\n'));
+			}
+			for (int i = 0; i < parts.Length - 1; i++)
+			{
+				string[] segments = parts[i].Split('}');
+				conditions.Add((segments.Length >= 2 ? segments[1] : parts[i]).Replace("\n", " ").Trim());
+			}
+			for (int i = 0; i < conditions.Count; i++)
+			{
+				foreach (string token in conditions[i].Split(' ').Where((string t) => t.Trim().Length > 0).Select((string t) => t.Trim()))
+				{
+					if (comparisonToken.IsMatch(token) || ScriptHeaderExactTokens.Contains(token))
+					{
+						continue;
+					}
+					string prefix = ScriptHeaderPrefixes.FirstOrDefault((string p) => token.StartsWith(p, StringComparison.OrdinalIgnoreCase));
+					if (prefix == null)
+					{
+						problems.Add(name + " block " + i + ": unrecognised condition '" + token + "' (fails open, so the gate is dead)");
+						continue;
+					}
+					if (SettingKeyHeaderPrefixes.Contains(prefix, StringComparer.OrdinalIgnoreCase))
+					{
+						string key = token.Substring(prefix.Length).Trim().Split(',')[0];
+						if (key.Length > 0 && !settingKeys.Contains(key))
+						{
+							problems.Add(name + " block " + i + ": unknown setting key '" + key + "' in '" + token + "'");
+						}
+					}
+				}
+			}
+			// START: is prepended and END: appended to every candidate, so a GOTO anywhere in the
+			// assembled block must find its label in that same assembly.
+			string[] start = bodies.Where((string[] b, int i) => conditions[i].StartsWith("START:", StringComparison.OrdinalIgnoreCase)).FirstOrDefault() ?? Array.Empty<string>();
+			string[] end = bodies.Where((string[] b, int i) => conditions[i].StartsWith("END:", StringComparison.OrdinalIgnoreCase)).FirstOrDefault() ?? Array.Empty<string>();
+			for (int i = 0; i < bodies.Count; i++)
+			{
+				if (conditions[i].StartsWith("START:", StringComparison.OrdinalIgnoreCase) || conditions[i].StartsWith("END:", StringComparison.OrdinalIgnoreCase))
+				{
+					continue;
+				}
+				List<string> assembled = start.Concat(bodies[i]).Concat(end).ToList();
+				HashSet<string> labels = new HashSet<string>(assembled.Select((string l) => l.Trim()).Where((string l) => l.StartsWith("(") && l.EndsWith(")")), StringComparer.Ordinal);
+				foreach (string line in assembled)
+				{
+					foreach (Match match in gotoToken.Matches(line))
+					{
+						foreach (string target in match.Groups[1].Value.Split(','))
+						{
+							if (target.Length > 0 && !labels.Contains("(" + target + ")"))
+							{
+								problems.Add(name + " block " + i + ": GOTO:" + target + " has no (" + target + ") label in its assembled block");
+							}
+						}
+					}
+				}
+			}
+			foreach (string line in bodies.SelectMany((string[] b) => b))
+			{
+				foreach (Match match in vocabToken.Matches(line))
+				{
+					if (!vocabNames.Contains(match.Groups[1].Value))
+					{
+						problems.Add(name + ": unknown vocab token @" + match.Groups[1].Value);
+					}
+				}
+			}
+		}
+		AssertTrue(problems.Count == 0, "shipped script content should be well formed, found:\n  " + string.Join("\n  ", problems.Distinct().Take(25)));
 	}
 
 	private static void QuickshotPolicyJudgesAFinish()
