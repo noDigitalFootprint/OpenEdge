@@ -236,7 +236,7 @@ VIDTAG:Nude ISSETTING:canRemove ISFLAGT:hasVideo ISNOSETTING:wearingChastity
 }
 
 
-ISSETTING:findom ISSETTING:canRemove 
+ISSETTING:findom ISSETTING:canRemove ISNOSETTING:wearingChastity
 {
 	LOCKIMG: you don't deserve to see such beauty
 	so you're going to have to pay if you want to keep this image
@@ -275,7 +275,7 @@ ISSETTING:findom ISSETTING:canRemove
 	(end)
 }
 
-ISSETTING:findom ISSETTING:canRemove ISFLAGT:hasVideo
+ISSETTING:findom ISSETTING:canRemove ISFLAGT:hasVideo ISNOSETTING:wearingChastity
 {
 	LOCKVIDEO: you don't deserve to see such beauty
 	so you're going to have to pay if you want to keep this video

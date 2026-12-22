@@ -107,6 +107,17 @@ public partial class MainWindow : Page, IComponentConnector
 
 	private Stopwatch cbtStopWatch = new Stopwatch();
 
+	// Runs from the first moment stroking starts in a session until the user finishes.
+	// Unlike linkStopWatch it is never restarted mid-session, so it measures stamina.
+	private Stopwatch quickshotClock = new Stopwatch();
+
+	// Session bookkeeping for the quickshot tag. Plain fields rather than temp flags: these are
+	// internal to the picker, never read by a script, and must reset exactly when a session
+	// starts even if the previous one was abandoned without clearing the temp flag directory.
+	private bool quickshotFinishJudged;
+
+	private bool quickshotRecageOffered;
+
 	private bool linked;
 
 	private int longSilence;
@@ -508,6 +519,19 @@ public partial class MainWindow : Page, IComponentConnector
 		{
 			currentScript = new SessionIntro(this);
 		}
+		else if (getFlag("quickshotPending") && !isSettingEnabled("quickshot") && !isSettingDeclined("quickshot"))
+		{
+			// A finish earned the tag but the speech has not been delivered yet, either because
+			// the session ended on the orgasm or because it was earned moments ago. quickshot.txt
+			// writes the setting and clears this flag.
+			currentScript = new Quickshot(this, currentScript);
+		}
+		else if (isQuickshotLockdown() && !isSettingEnabled("wearingChastity") && !quickshotRecageOffered)
+		{
+			// A tagged quickshot who turned up out of their cage goes straight back into it.
+			quickshotRecageOffered = true;
+			currentScript = new QuickshotLock(this, currentScript);
+		}
 		else if (!getTFlag("queuedAskHandled"))
 		{
 			QueueMediaDiscoveredSettingAsks();
@@ -755,14 +779,17 @@ public partial class MainWindow : Page, IComponentConnector
 				}
 				return;
 			case 5:
-				if (sessionTimer.Elapsed.TotalMinutes > 1.0)
+				// Game and ChangeState are off the table during a quickshot lockdown: game.txt
+				// still has stroking blocks, and changeState.txt can run CHASTITYOFF: and let
+				// the user straight back out of the cage they were just locked into.
+				if (!isQuickshotLockdown() && sessionTimer.Elapsed.TotalMinutes > 1.0)
 				{
 					currentScript = new Game(this);
 					return;
 				}
 				break;
 			case 6:
-				if (sessionTimer.Elapsed.TotalMinutes > 1.0 && sessionLength > 240)
+				if (!isQuickshotLockdown() && sessionTimer.Elapsed.TotalMinutes > 1.0 && sessionLength > 240)
 				{
 					currentScript = new ChangeState(this);
 					return;
@@ -780,9 +807,47 @@ public partial class MainWindow : Page, IComponentConnector
 				}
 				break;
 			case 12:
-				if (!getTFlag("LOBScript") && getFlag("LOB") && getFlagTimeDays("LOB") >= 1)
+				if (!isQuickshotLockdown() && !getTFlag("LOBScript") && getFlag("LOB") && getFlagTimeDays("LOB") >= 1)
 				{
 					currentScript = new LOB(this);
+					return;
+				}
+				break;
+			case 7:
+				// A caged quickshot has nothing left to work with but their ass, their balls
+				// and their nipples, so those become part of the regular rotation instead of
+				// only ever showing up as punishment.
+				if (isQuickshotLockdown() && sessionTimer.Elapsed.TotalMinutes > 1.0)
+				{
+					currentScript = new CbtBalls(this, currentScript);
+					return;
+				}
+				break;
+			case 9:
+				if (isQuickshotLockdown() && sessionTimer.Elapsed.TotalMinutes > 1.0)
+				{
+					currentScript = new CbtNipplePinching(this, currentScript);
+					return;
+				}
+				break;
+			case 10:
+				if (isQuickshotLockdown() && sessionTimer.Elapsed.TotalMinutes > 2.0)
+				{
+					currentScript = new AssSpanking(this, currentScript);
+					return;
+				}
+				break;
+			case 11:
+				if (isQuickshotLockdown() && mood < 40 && sessionTimer.Elapsed.TotalMinutes > 4.0)
+				{
+					currentScript = new CbtExtreme(this, currentScript);
+					return;
+				}
+				break;
+			case 13:
+				if (isQuickshotLockdown())
+				{
+					currentScript = new QuickshotTaunt(this);
 					return;
 				}
 				break;
@@ -860,7 +925,9 @@ public partial class MainWindow : Page, IComponentConnector
 		}
 		catch
 		{
-			setVar(name, value, retryAttempts++);
+			// retryAttempts++ passed the OLD value, so the retryAttempts < 10 guard above never
+			// tripped and a persistently locked state file recursed until the stack blew.
+			setVar(name, value, retryAttempts + 1);
 		}
 	}
 
@@ -879,7 +946,7 @@ public partial class MainWindow : Page, IComponentConnector
 	}
 
 	// Compatibility API for old GETVAR/ISVAR paths. New code should prefer typed canonical accessors where available.
-	public string getVar(string name, string errorValue = "0")
+	public string getVar(string name, string errorValue = "0", int retryAttempts = 0)
 	{
 		_ = name == "petName";
 		try
@@ -888,8 +955,15 @@ public partial class MainWindow : Page, IComponentConnector
 		}
 		catch
 		{
+			// Bounded: this used to recurse forever on a persistently unreadable state file,
+			// hanging the session instead of falling back to the caller's default.
+			if (retryAttempts >= 10)
+			{
+				SessionTraceLogger.Error("state-read", "giving up reading var " + name + " after " + retryAttempts + " attempts");
+				return errorValue;
+			}
 			Thread.Sleep(100);
-			return getVar(name, errorValue);
+			return getVar(name, errorValue, retryAttempts + 1);
 		}
 	}
 
@@ -1493,39 +1567,80 @@ public partial class MainWindow : Page, IComponentConnector
 		}
 	}
 
+	// This is the process-lifetime beat loop: started once and self-rescheduling forever. It is
+	// async void, so ANY exception escaping it is rethrown on a pool thread with nothing to catch
+	// it and takes the whole app down mid-session. A toy dropping off the Buttplug server (out of
+	// range, flat battery) is routine, so every device command is guarded and the loop continues.
 	private async void stroker(double position)
 	{
 		uint num = 1000u;
-		if (!stopOna && stroking)
+		try
 		{
-			num = (uint)(60f / bpm / 2f * 1500f);
-			if (currentState == "edgeHold")
+			if (!stopOna && stroking)
 			{
-				num *= 2;
+				num = (uint)(60f / bpm / 2f * 1500f);
+				if (currentState == "edgeHold")
+				{
+					num *= 2;
+				}
+				await tryLinearCommand(ona, "ona", num, position);
+				await tryLinearCommand(plug, "plug", num, position);
+				await tryLinearCommand(wand, "wand", num, position);
+				if (position == 1.0)
+				{
+					position = 0.0;
+				}
+				else if (position == 0.0)
+				{
+					position = 1.0;
+				}
 			}
-			if (ona != null && ona.LinearAttributes.Any())
-			{
-				await ona.LinearAsync(num, position);
-			}
-			if (plug != null && plug.LinearAttributes.Any())
-			{
-				await plug.LinearAsync(num, position);
-			}
-			if (wand != null && wand.LinearAttributes.Any())
-			{
-				await wand.LinearAsync(num, position);
-			}
-			if (position == 1.0)
-			{
-				position = 0.0;
-			}
-			else if (position == 0.0)
-			{
-				position = 1.0;
-			}
+		}
+		catch (Exception ex)
+		{
+			SessionTraceLogger.Error("bluetooth", "stroker tick failed, continuing", ex);
+		}
+		if (num == 0u)
+		{
+			num = 1000u;
 		}
 		await Task.Delay((int)num);
 		stroker(position);
+	}
+
+	private async Task tryLinearCommand(ButtplugClientDevice device, string label, uint duration, double position)
+	{
+		if (device == null || !device.LinearAttributes.Any())
+		{
+			return;
+		}
+		try
+		{
+			await device.LinearAsync(duration, position);
+		}
+		catch (Exception ex)
+		{
+			SessionTraceLogger.Error("bluetooth", "linear command failed for " + label + ", dropping the device until it reconnects", ex);
+			dropDisconnectedDevice(device);
+		}
+	}
+
+	// controlBt only polls every 4 seconds, so without this the loop keeps firing commands at a
+	// device it already knows is gone.
+	private void dropDisconnectedDevice(ButtplugClientDevice device)
+	{
+		if (ReferenceEquals(ona, device))
+		{
+			ona = null;
+		}
+		else if (ReferenceEquals(plug, device))
+		{
+			plug = null;
+		}
+		else if (ReferenceEquals(wand, device))
+		{
+			wand = null;
+		}
 	}
 
 	private void sendAllTypes(ButtplugClientDevice device, double strength)
@@ -1534,24 +1649,35 @@ public partial class MainWindow : Page, IComponentConnector
 		{
 			return;
 		}
-		if (strength == 0.0)
+		try
 		{
-			stopOna = true;
-			device.Stop();
-			return;
+			if (strength == 0.0)
+			{
+				stopOna = true;
+				device.Stop();
+				return;
+			}
+			stopOna = false;
+			if (device.OscillateAttributes.Any())
+			{
+				device.OscillateAsync(strength);
+			}
+			if (device.RotateAttributes.Any())
+			{
+				device.RotateAsync(strength, random.Next(2) == 1);
+			}
+			if (device.VibrateAttributes.Any())
+			{
+				device.VibrateAsync(strength);
+			}
 		}
-		stopOna = false;
-		if (device.OscillateAttributes.Any())
+		catch (Exception ex)
 		{
-			device.OscillateAsync(strength);
-		}
-		if (device.RotateAttributes.Any())
-		{
-			device.RotateAsync(strength, random.Next(2) == 1);
-		}
-		if (device.VibrateAttributes.Any())
-		{
-			device.VibrateAsync(strength);
+			// Reading the attribute lists or dispatching to a device that has gone away throws;
+			// several callers of this sit in fire-and-forget loops that would otherwise spin on
+			// the failure every tick.
+			SessionTraceLogger.Error("bluetooth", "device command failed, dropping the device until it reconnects", ex);
+			dropDisconnectedDevice(device);
 		}
 	}
 
@@ -1730,6 +1856,7 @@ public partial class MainWindow : Page, IComponentConnector
 	{
 		sessionPaused = true;
 		sessionTimer.Stop();
+		quickshotClock.Stop();
 		boredByImages.Stop();
 		secWindow.videoWindow.Source = null;
 	}
@@ -1740,6 +1867,12 @@ public partial class MainWindow : Page, IComponentConnector
 		{
 			sessionPaused = false;
 			sessionTimer.Start();
+			if (quickshotClock.Elapsed > TimeSpan.Zero)
+			{
+				// Only resume it if stroking had already begun; starting it here otherwise would
+				// make registerFinish judge a session in which nothing was measured.
+				quickshotClock.Start();
+			}
 			boredByImages.Start();
 		}
 	}
@@ -1860,7 +1993,6 @@ public partial class MainWindow : Page, IComponentConnector
 			currentScript = new NoSession(this);
 			currentScript.setFlag("closeWithoutSession", temp: true);
 		}
-		reloadImagesVideos();
 		if (!getTFlag("closeWithoutSession"))
 		{
 			currentScript.setFlag("leftEarly", temp: true);
@@ -1882,10 +2014,15 @@ public partial class MainWindow : Page, IComponentConnector
 			}
 		}
 		secWindow.chromaText = new WordWallText(voc).getVocabList();
+		// Single reload: startSession used to call this twice, so two background tasks raced to
+		// reassign the same media path lists and the startup scan ran twice.
 		reloadImagesVideos();
 		watch.Start();
 		boredByImages.Start();
 		linkStopWatch.Start();
+		quickshotClock.Reset();
+		quickshotFinishJudged = false;
+		quickshotRecageOffered = false;
 		censorCheck();
 		sessionActive = true;
 		base.Dispatcher.Invoke(delegate
@@ -2091,8 +2228,8 @@ public partial class MainWindow : Page, IComponentConnector
 
 	public void sortImages()
 	{
-		secWindow.imageLandscapePaths = new List<string>();
-		secWindow.imagePortraitPaths = new List<string>();
+		List<string> landscapePaths = new List<string>();
+		List<string> portraitPaths = new List<string>();
 		List<string> range = imagePaths;
 		if (imagePaths.Count > 1200)
 		{
@@ -2105,21 +2242,47 @@ public partial class MainWindow : Page, IComponentConnector
 			if (item != "" && !secWindow.imageCaptionPaths.Contains(item))
 			{
 				string resolvedItem = RuntimePaths.ResolveRuntimePath(item);
-				BitmapImage bitmapImage = new BitmapImage();
-				bitmapImage.BeginInit();
-				bitmapImage.StreamSource = new FileStream(resolvedItem, FileMode.Open, FileAccess.Read, FileShare.Read);
-				bitmapImage.EndInit();
-				bitmapImage.Freeze();
-				if ((double)bitmapImage.PixelWidth / (double)bitmapImage.PixelHeight > 1.1)
+				try
 				{
-					secWindow.imageLandscapePaths.Add(item);
+					BitmapImage bitmapImage = new BitmapImage();
+					using (FileStream imageStream = new FileStream(resolvedItem, FileMode.Open, FileAccess.Read, FileShare.Read))
+					{
+						bitmapImage.BeginInit();
+						// OnLoad lets the stream close immediately; without it the BitmapImage
+						// keeps the handle open until the GC finalises it. DecodePixelWidth makes
+						// this a thumbnail decode - the aspect ratio is all this loop needs, and
+						// a full-size decode of every image in the library is enormously slower.
+						bitmapImage.CacheOption = BitmapCacheOption.OnLoad;
+						bitmapImage.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
+						bitmapImage.DecodePixelWidth = 64;
+						bitmapImage.StreamSource = imageStream;
+						bitmapImage.EndInit();
+					}
+					bitmapImage.Freeze();
+					if ((double)bitmapImage.PixelWidth / (double)bitmapImage.PixelHeight > 1.1)
+					{
+						landscapePaths.Add(item);
+					}
+					else
+					{
+						portraitPaths.Add(item);
+					}
 				}
-				else
+				catch (Exception ex)
 				{
-					secWindow.imagePortraitPaths.Add(item);
+					// One unreadable or corrupt image used to abort the whole sort, leaving the
+					// session with empty image lists.
+					SessionTraceLogger.Error("media-sort", "could not read image dimensions: " + item, ex);
+					portraitPaths.Add(item);
 				}
 			}
 		}
+		// Assign as a single reference swap (like videoPaths/gifPaths already do), not built up
+		// in-place on the live fields: SecondWindow's grid code reads these lists from the UI
+		// thread while this runs on a background thread, and a partially-populated list read
+		// mid-loop showed up as tiles with no image (and isn't safe for List<T> either).
+		secWindow.imageLandscapePaths = landscapePaths;
+		secWindow.imagePortraitPaths = portraitPaths;
 		int count = secWindow.imageLandscapePaths.Count;
 		int count2 = secWindow.imagePortraitPaths.Count;
 		int count3 = secWindow.videoPaths.Count;
@@ -2193,6 +2356,13 @@ public partial class MainWindow : Page, IComponentConnector
 			for (int l = 0; (double)l < num3; l++)
 			{
 				displayOptions = displayOptions.Concat(new int[1] { 8 }).ToArray();
+			}
+			if (isSettingEnabled("tileVideos") && secWindow.videoPaths.Count > 8)
+			{
+				for (int l2 = 0; (double)l2 < num3; l2++)
+				{
+					displayOptions = displayOptions.Concat(new int[1] { 11 }).ToArray();
+				}
 			}
 		}
 		if (secWindow.gifPaths.Count > 4 && !getFlag("noVideo"))
@@ -2456,8 +2626,114 @@ public partial class MainWindow : Page, IComponentConnector
 		anglePlayer.perpetualIntensity = hypnoIntensity;
 	}
 
+	// ===== Quickshot: earning the "can't last" tag by finishing too quickly, too often =====
+	// The quickshot flag already gates a large amount of taunting vocab across the game, but it
+	// could only ever be earned by the user admitting to it during an illegal edge. These helpers
+	// let the session notice it on its own: every finish is measured, a finish with no stamina
+	// behind it is a strike, and enough strikes earn the tag permanently.
+
+	// A finish faster than this (seconds of actual stroking) counts as a strike.
+	private const int quickshotSecondsToLast = 150;
+
+	// ...so does a finish reached with fewer edges than this.
+	private const int quickshotEdgesToLast = 2;
+
+	// Cumming without permission is more damning, so the bar is raised for it.
+	private const int quickshotIllegalSecondsToLast = 240;
+
+	private const int quickshotIllegalEdgesToLast = 3;
+
+	// Strikes needed before the tag sticks.
+	private const int quickshotStrikesToTag = 3;
+
+	public int getQuickshotStrikes()
+	{
+		return int.TryParse(getVar("quickshotStrikes"), out int result) ? result : 0;
+	}
+
+	// A tagged quickshot who also runs chastity gets caged and kept there: no stroking, and
+	// only anal, CBT and nipple work for as long as the tag stands.
+	public bool isQuickshotLockdown()
+	{
+		return isSettingEnabled("quickshot") && isSettingEnabled("chastity");
+	}
+
+	// Called the moment the user finishes. Records a strike if there was no stamina behind it,
+	// and once enough strikes pile up, queues the tagging script via the quickshotPending flag.
+	// The script is deliberately NOT chained onto the finishing script: illegalCum.txt and
+	// orgasmDecideCum.txt both end in ENDSESSION, which queues an application shutdown, so
+	// anything chained behind them would be cut off part-way through. pickScript() picks the
+	// pending speech up instead - later this session if it continues, otherwise next session.
+	public void registerFinish(bool illegal)
+	{
+		// One judgement per session, so a confession followed by the scripted ILLEGALCUM: path
+		// cannot be counted twice.
+		if (quickshotFinishJudged)
+		{
+			return;
+		}
+		// If the clock never started, no stroking happened this session and there is nothing to
+		// measure. This is what keeps reporting.txt's retroactive "I've had an orgasm" confession
+		// - which runs before any stroking, about a session that is already over - from being
+		// judged against a clock that has barely started.
+		if (!quickshotClock.IsRunning)
+		{
+			SessionTraceLogger.Info("quickshot", "finish not judged, no stroking measured this session");
+			return;
+		}
+		quickshotFinishJudged = true;
+		int secondsLasted = (int)quickshotClock.Elapsed.TotalSeconds;
+		quickshotClock.Reset();
+		setVar("timeToFinish", secondsLasted.ToString() ?? "");
+		int secondsNeeded = (illegal ? quickshotIllegalSecondsToLast : quickshotSecondsToLast);
+		int edgesNeeded = (illegal ? quickshotIllegalEdgesToLast : quickshotEdgesToLast);
+		bool tooQuick = secondsLasted < secondsNeeded || edgesDone < edgesNeeded;
+		SessionTraceLogger.Info("quickshot", "finish illegal=" + illegal + " seconds=" + secondsLasted + " edges=" + edgesDone + " tooQuick=" + tooQuick);
+		if (!tooQuick)
+		{
+			return;
+		}
+		int strikes = getQuickshotStrikes() + 1;
+		setVar("quickshotStrikes", strikes.ToString() ?? "");
+		SessionTraceLogger.Info("quickshot", "strike " + strikes + "/" + quickshotStrikesToTag);
+		if (isSettingEnabled("quickshot") || strikes < quickshotStrikesToTag)
+		{
+			return;
+		}
+		if (isSettingDeclined("quickshot") && !getFlag("quickshotDenied"))
+		{
+			// They have said they are not a quickshot, either in the settings menu or to my face.
+			// That buys one reprieve and nothing more: the count starts over, the denial is spent,
+			// and the next time they rack up this many strikes the label sticks.
+			setVar("quickshotStrikes", "0");
+			// Drop any speech still owed from a previous threshold, so lifting the decline below
+			// cannot let a stale pending tag land without a fresh run of strikes behind it.
+			deletePersistentFlag("quickshotPending");
+			// Clearing quickshotNo lifts the decline so the next threshold can tag them, while
+			// quickshotDenied remembers that they once argued the point - quickshot.txt throws
+			// it back at them when the label finally lands.
+			deletePersistentFlag("quickshotNo");
+			setPersistentFlag("quickshotDenied");
+			SessionTraceLogger.Info("quickshot", "tag withheld, declined once - strikes reset");
+			return;
+		}
+		// quickshot.txt does the actual SETSETTING write so the state change stays next to the
+		// dialogue that announces it, and clears this flag once it has been spoken.
+		setPersistentFlag("quickshotPending");
+		SessionTraceLogger.Info("quickshot", "tag earned, quickshot speech pending");
+	}
+
+	// Hands the session over to the tagging script. Backs the QUICKSHOT: directive.
+	public void methodQuickshot()
+	{
+		currentScript = new Quickshot(this, currentScript);
+		scriptPaused = false;
+		currentState = "module";
+	}
+
 	public void methodIllegalCum()
 	{
+		registerFinish(illegal: true);
 		currentScript = new IllegalCum(this, currentScript);
 	}
 
@@ -3103,6 +3379,10 @@ public partial class MainWindow : Page, IComponentConnector
 				}
 				else
 				{
+					// Measured before methodCumming(), which zeroes edgesDone and totalTimeOnEdge.
+					// A permitted orgasm still counts against the user if they got there with no
+					// stamina behind it.
+					registerFinish(illegal: false);
 					methodCumming();
 					currentScript = new OrgasmDecideCum(this, currentScript);
 				}
@@ -3240,6 +3520,10 @@ public partial class MainWindow : Page, IComponentConnector
 				}
 			}
 			stroking = true;
+			if (!quickshotClock.IsRunning)
+			{
+				quickshotClock.Start();
+			}
 			setVar("state", "0");
 			currentState = "stroke";
 		}
@@ -4163,7 +4447,9 @@ public partial class MainWindow : Page, IComponentConnector
 				monoToStereoProvider.LeftVolume = 0f;
 				monoToStereoProvider.RightVolume = volume;
 			}
+			speechSynthesizer.Dispose();
 			WaveOutEvent waveOutEvent = new WaveOutEvent();
+			waveOutEvent.PlaybackStopped += WaveOut_PlaybackStopped;
 			waveOutEvent.Init(monoToStereoProvider);
 			waveOutEvent.Play();
 		}
@@ -4601,7 +4887,7 @@ public partial class MainWindow : Page, IComponentConnector
 				setTPText(currentScript.Talk());
 				break;
 			case 3:
-				currentScript = new IllegalCum(this, currentScript);
+				methodIllegalCum();
 				scriptPaused = false;
 				currentState = "module";
 				removeSpecialButtons("I'm on the edge", 1);
@@ -4791,6 +5077,10 @@ public partial class MainWindow : Page, IComponentConnector
 			{
 				debugForceAnalEdge();
 			});
+			addDebugMenuOption("Earn quickshot tag", delegate
+			{
+				debugForceQuickshot();
+			});
 			debugMenuOptions.Visibility = Visibility.Collapsed;
 			bar.Children.Add(header);
 			bar.Children.Add(debugMenuOptions);
@@ -4850,6 +5140,24 @@ public partial class MainWindow : Page, IComponentConnector
 	}
 
 	// Forces a real anal edge on demand, bypassing the prostateOrgasm unlock gate so it's always testable.
+	// Skips straight to the quickshot verdict instead of requiring three fast finishes across
+	// three sessions. Clears the spent-denial marker too, so the tagging script is reached the
+	// same way a real third strike would reach it.
+	private void debugForceQuickshot()
+	{
+		base.Dispatcher.Invoke(delegate
+		{
+			setVar("quickshotStrikes", (quickshotStrikesToTag - 1).ToString() ?? "");
+			deletePersistentFlag("quickshotDenied");
+			deletePersistentFlag("quickshotNo");
+			quickshotFinishJudged = false;
+			quickshotClock.Restart();
+			edgesDone = 0;
+			registerFinish(illegal: true);
+			pickScript();
+		});
+	}
+
 	private void debugForceAnalEdge()
 	{
 		base.Dispatcher.Invoke(delegate

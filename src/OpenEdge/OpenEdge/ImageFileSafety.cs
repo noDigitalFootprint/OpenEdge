@@ -9,6 +9,39 @@ public static class ImageFileSafety
 	private const int MaxDimension = 20000;
 	private const long MaxPixelCount = 120L * 1000L * 1000L;
 
+	// WpfAnimatedGif decodes every frame into memory up front (it doesn't stream), so a large gif
+	// file can balloon to hundreds of MB to several GB once decompressed. Confirmed against real
+	// session logs: gifs from 2-54MB were causing OutOfMemoryException/COMException(MILERR) that
+	// cascaded into subsequent gifs also failing once memory/GPU resources were exhausted, even
+	// though the same files decode as static images (and in other viewers) without issue.
+	private const long MaxAnimatedGifBytes = 8L * 1024L * 1024L;
+
+	public static bool IsSafeForGifAnimation(string fullPath, out string reason)
+	{
+		if (!IsSafeForWpfDecode(fullPath, out reason))
+		{
+			return false;
+		}
+		long length;
+		try
+		{
+			length = new FileInfo(fullPath).Length;
+		}
+		catch (Exception ex)
+		{
+			// The file can vanish or be locked between the decode check and here; callers run
+			// this inside thumbnail batches that would otherwise abort part-way.
+			reason = "gif unavailable: " + ex.GetType().Name;
+			return false;
+		}
+		if (length > MaxAnimatedGifBytes)
+		{
+			reason = "gif too large to animate safely: " + length + " bytes";
+			return false;
+		}
+		return true;
+	}
+
 	public static bool IsSafeForWpfDecode(string fullPath, out string reason)
 	{
 		reason = "";

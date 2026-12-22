@@ -129,7 +129,7 @@ ISSETTING:cei ISNOSETTING:wearingChastity ISNOFLAGT:bluetoothOna
 	GOTO:end
 	(end)
 }
-ISNOFLAG:quickshot ISNOFLAG:quickShotNo ISSETTING:humiliation ISNOFLAGT:petPlay
+ISNOFLAG:quickshot ISNOFLAG:quickshotNo ISSETTING:humiliation ISNOFLAGT:petPlay
 {
 you're on the edge already?
 ASK: be honest with me, you're a quickshot aren't you?

@@ -106,6 +106,8 @@ public partial class SecondWindow : Grid, IComponentConnector
 
 	private MediaCatalogService mediaCatalog;
 
+	private readonly Dictionary<string, bool> videoLandscapeCache = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+
 	public SecondWindow(MediaCatalogService mediaCatalog)
 	{
 		this.mediaCatalog = mediaCatalog;
@@ -209,10 +211,12 @@ public partial class SecondWindow : Grid, IComponentConnector
 
 	public void showCaptionImage()
 	{
-		if (imageCaptionPaths.Count > 0)
+		// Snapshot: reloadImagesVideos() can swap this list between the Count check and the index.
+		List<string> captions = imageCaptionPaths;
+		if (captions.Count > 0)
 		{
 			showingCaption = true;
-			setImgLocked(isLocked: true, imageCaptionPaths[captionPoint % imageCaptionPaths.Count]);
+			setImgLocked(isLocked: true, captions[captionPoint % captions.Count]);
 			captionPoint++;
 		}
 	}
@@ -295,17 +299,32 @@ public partial class SecondWindow : Grid, IComponentConnector
 	private void loadImages(int i = -1)
 	{
 		i++;
-		if (imageLandscapePaths.Count >= 6 && currentMediaScreen < 8 && i % 2 == 0)
+		// Snapshot before the Count check and the index: MainWindow.reloadImagesVideos()
+		// reassigns these fields from a background thread, so reading them twice can see the
+		// list swapped for a shorter (or empty) one in between and throw out of this loop.
+		try
 		{
-			nextBitImageLandscapes[i / 2 % nextBitImageLandscapes.Length] = loading(imageLandscapePaths[i / 2 % imageLandscapePaths.Count], vertical: false);
+			List<string> landscapes = imageLandscapePaths;
+			List<string> portraits = imagePortraitPaths;
+			List<string> gifs = gifPaths;
+			if (landscapes.Count >= 6 && currentMediaScreen < 8 && i % 2 == 0)
+			{
+				nextBitImageLandscapes[i / 2 % nextBitImageLandscapes.Length] = loading(landscapes[i / 2 % landscapes.Count], vertical: false);
+			}
+			if (portraits.Count >= 6 && currentMediaScreen < 8 && i % 2 == 1)
+			{
+				nextBitImagePortraits[i / 2 % nextBitImagePortraits.Length] = loading(portraits[i / 2 % portraits.Count]);
+			}
+			if (gifs.Count >= 4 && ((i % 20 == 0 && currentMediaScreen == 9) || nextBitGif[i / 20 % nextBitGif.Length] == null))
+			{
+				nextBitGif[i / 20 % nextBitGif.Length] = loading(gifs[i / 20 % gifs.Count]);
+			}
 		}
-		if (imagePortraitPaths.Count >= 6 && currentMediaScreen < 8 && i % 2 == 1)
+		catch (Exception ex)
 		{
-			nextBitImagePortraits[i / 2 % nextBitImagePortraits.Length] = loading(imagePortraitPaths[i / 2 % imagePortraitPaths.Count]);
-		}
-		if (gifPaths.Count >= 4 && ((i % 20 == 0 && currentMediaScreen == 9) || nextBitGif[i / 20 % nextBitGif.Length] == null))
-		{
-			nextBitGif[i / 20 % nextBitGif.Length] = loading(gifPaths[i / 20 % gifPaths.Count]);
+			// This prefetch loop re-arms itself below; letting an exception escape would kill it
+			// for the rest of the session and every image would load on demand instead.
+			SessionTraceLogger.Error("media-prefetch", "loadImages pass failed, continuing", ex);
 		}
 		Task.Delay(80).ContinueWith(delegate
 		{
@@ -413,7 +432,7 @@ public partial class SecondWindow : Grid, IComponentConnector
 			switch (mode)
 			{
 			case 0:
-				if (currentMediaScreen != 8)
+				if (currentMediaScreen != 8 && currentMediaScreen != 11)
 				{
 					Task.Run(delegate
 					{
@@ -422,6 +441,11 @@ public partial class SecondWindow : Grid, IComponentConnector
 					break;
 				}
 				removeTextOverlay();
+				if (currentMediaScreen == 11)
+				{
+					base.Dispatcher.Invoke(refreshMixedGridTile);
+					break;
+				}
 				Task.Run(delegate
 				{
 					createVideo();
@@ -457,6 +481,9 @@ public partial class SecondWindow : Grid, IComponentConnector
 				break;
 			case 9:
 				base.Dispatcher.Invoke(createGifImage);
+				break;
+			case 11:
+				base.Dispatcher.Invoke(createVideoGrid);
 				break;
 			case 99:
 				base.Dispatcher.Invoke(createRandomLocation);
@@ -504,12 +531,13 @@ public partial class SecondWindow : Grid, IComponentConnector
 			videoWindow.Visibility = Visibility.Hidden;
 			if (path == "")
 			{
-				if (videoPaths.Count == 0)
+				List<string> paths = videoPaths;
+				if (paths.Count == 0)
 				{
 					SessionTraceLogger.Error("media-video", "No video paths available for createVideo");
 					return;
 				}
-				path = videoPaths[displayedVideosAmount % videoPaths.Count];
+				path = paths[displayedVideosAmount % paths.Count];
 			}
 			if (!TrySetVideoWindowSource(path))
 			{
@@ -566,11 +594,20 @@ public partial class SecondWindow : Grid, IComponentConnector
 			}
 			while (imageGrid.Children.Count > 2)
 			{
-				imageGrid.Children.RemoveAt(2);
+				RemoveGridChildAt(2);
 			}
 		});
 		previousMedialength = 0;
 		mediasCounter = 1;
+	}
+
+	private void RemoveGridChildAt(int index)
+	{
+		if (imageGrid.Children[index] is CustomUiElement removed)
+		{
+			removed.stopVideo();
+		}
+		imageGrid.Children.RemoveAt(index);
 	}
 
 	private bool TrySetVideoWindowSource(string relativePath)
@@ -649,21 +686,39 @@ public partial class SecondWindow : Grid, IComponentConnector
 
 	private void setTextOverlays()
 	{
+		setTextOverlays(0);
+	}
+
+	private void setTextOverlays(int retryAttempts)
+	{
 		Thread.Sleep(100);
-		int i;
-		for (i = 0; i < medias.Length; i++)
+		// Snapshot the array: createVideoGrid()/newMedias() reassign medias from another thread,
+		// and indexing the live field could read past the end of a newly shortened array.
+		CustomUiElement[] tiles = medias;
+		bool sawUnbuiltTile = false;
+		for (int i = 0; i < tiles.Length; i++)
 		{
-			if (medias[i] != null)
+			CustomUiElement tile = tiles[i];
+			if (tile == null)
 			{
-				base.Dispatcher.Invoke(delegate
-				{
-					medias[i].setText(makeTextOverlay());
-				});
+				sawUnbuiltTile = true;
+				continue;
 			}
-			else
+			base.Dispatcher.Invoke(delegate
 			{
-				Task.Run((Action)setTextOverlays);
-			}
+				tile.setText(makeTextOverlay());
+			});
+		}
+		// A tile that has not been built yet earns ONE bounded retry. This used to queue a fresh
+		// recursive task for every null entry without breaking out of the loop, so a half-built
+		// grid fanned out into exponentially many overlay passes. The reference check drops the
+		// retry when the grid has already been rebuilt, since that rebuild starts its own pass.
+		if (sawUnbuiltTile && retryAttempts < 10 && ReferenceEquals(tiles, medias))
+		{
+			Task.Run(delegate
+			{
+				setTextOverlays(retryAttempts + 1);
+			});
 		}
 	}
 
@@ -861,6 +916,308 @@ public partial class SecondWindow : Grid, IComponentConnector
 		Task.Run((Action)setTextOverlays);
 	}
 
+	private const int MaxConcurrentVideoTiles = 4;
+
+	private int videoGridGeneration;
+
+	private void createVideoGrid()
+	{
+		int generation = ++videoGridGeneration;
+		previousMedialength = medias.Length;
+		while (imageGrid.Children.Count > 2)
+		{
+			RemoveGridChildAt(2);
+		}
+
+		// Snapshot the shared lists once: MainWindow.sortImages()/reloadImagesVideos() can
+		// reassign these fields from a background thread while this builds the grid, and reading
+		// a field repeatedly here could see it swapped out mid-build.
+		List<string> localVideoPaths = videoPaths;
+		List<string> localGifPaths = gifPaths;
+		List<string> localLandscapePaths = imageLandscapePaths;
+		List<string> localPortraitPaths = imagePortraitPaths;
+		double decodeHeight = base.ActualHeight;
+
+		int realVideoCount = localVideoPaths.Count;
+		int gifCount = localGifPaths.Count;
+		int imageCount = localPortraitPaths.Count + localLandscapePaths.Count;
+		int videoLikeCount = realVideoCount + gifCount;
+		double videoLikeProbability = (videoLikeCount + imageCount > 0) ? ((double)videoLikeCount / (videoLikeCount + imageCount)) : 0.0;
+
+		List<(int gridX, int gridY, int rangeX, int rangeY, string kind, string path)> plan = new List<(int, int, int, int, string, string)>();
+		int videoTilesUsed = 0;
+		for (int band = 0; band < 2; band++)
+		{
+			int gridY = band * (rows / 2);
+			int col = 0;
+			while (col < collumns)
+			{
+				string kind = "image";
+				string path = "";
+				if (videoLikeCount > 0 && random.NextDouble() < videoLikeProbability)
+				{
+					bool useRealVideo = videoTilesUsed < MaxConcurrentVideoTiles && realVideoCount > 0 && (gifCount == 0 || random.Next(realVideoCount + gifCount) < realVideoCount);
+					if (useRealVideo)
+					{
+						kind = "video";
+						path = localVideoPaths[displayedVideosAmount % localVideoPaths.Count];
+						displayedVideosAmount++;
+					}
+					else if (gifCount > 0)
+					{
+						kind = "gif";
+						path = localGifPaths[random.Next(localGifPaths.Count)];
+					}
+				}
+				if (kind == "video")
+				{
+					videoTilesUsed++;
+					bool isLandscape = videoLandscapeCache.TryGetValue(path, out bool landscape) && landscape;
+					if (isLandscape && col + 3 <= collumns)
+					{
+						plan.Add((col, gridY, 3, rows / 2, kind, path));
+						col += 3;
+						continue;
+					}
+				}
+				else if (kind == "image")
+				{
+					path = PickRandomImagePath(localLandscapePaths, localPortraitPaths);
+				}
+				plan.Add((col, gridY, 1, rows / 2, kind, path));
+				col++;
+			}
+		}
+
+		medias = new CustomUiElement[plan.Count];
+		for (int i = 0; i < plan.Count; i++)
+		{
+			(int gridX, int gridY, int rangeX, int rangeY, string kind, string path) = plan[i];
+			CreateNewMediaElement(gridX, gridY, rangeX, rangeY, i, landscapeMode: rangeX > 1, fill: true);
+		}
+		// Content decode is deferred to a staggered background pass (like images already do via
+		// newMedias()) instead of happening synchronously here for every tile in one burst, which
+		// froze the UI thread for the whole grid and made it look like a lag then a sudden pop-in.
+		Task.Run(async delegate
+		{
+			for (int i = 0; i < plan.Count; i++)
+			{
+				if (generation != videoGridGeneration)
+				{
+					return;
+				}
+				(int gridX, int gridY, int rangeX, int rangeY, string kind, string path) = plan[i];
+				CustomUiElement tile = medias[i];
+				if (kind == "video")
+				{
+					AssignVideoToTile(tile, path);
+					await Task.Delay(300);
+					continue;
+				}
+				if (string.IsNullOrEmpty(path))
+				{
+					continue;
+				}
+				BitmapImage bitmap = LoadTileBitmap(path, decodeHeight);
+				if (bitmap == null)
+				{
+					continue;
+				}
+				string gifSkipReason = "";
+				bool animateAsGif = kind == "gif" && ImageFileSafety.IsSafeForGifAnimation(RuntimePaths.ResolveRuntimePath(path), out gifSkipReason);
+				if (kind == "gif" && !animateAsGif)
+				{
+					SessionTraceLogger.Info("media-video-grid-gif-static", "Falling back to static frame relative=" + path + " reason=" + gifSkipReason);
+				}
+				if (animateAsGif)
+				{
+					try
+					{
+						base.Dispatcher.Invoke(delegate
+						{
+							ImageBehavior.SetAnimatedSource(tile.getMediaElement(), null);
+							ImageBehavior.SetRepeatBehavior(tile.getMediaElement(), RepeatBehavior.Forever);
+							ImageBehavior.SetAnimatedSource(tile.getMediaElement(), bitmap);
+							tile.blurMediaElement(this);
+						});
+					}
+					catch (Exception ex)
+					{
+						SessionTraceLogger.Error("media-video-grid-gif", "Failed to animate gif tile, falling back to static: " + path, ex);
+						if (ex is OutOfMemoryException)
+						{
+							GC.Collect();
+							GC.WaitForPendingFinalizers();
+						}
+						base.Dispatcher.Invoke(delegate
+						{
+							ImageBehavior.SetAnimatedSource(tile.getMediaElement(), null);
+							tile.setMediaElement(bitmap, hypnosisOn, path);
+							tile.blurMediaElement(this);
+						});
+					}
+				}
+				else
+				{
+					base.Dispatcher.Invoke(delegate
+					{
+						tile.setMediaElement(bitmap, hypnosisOn, path);
+						tile.blurMediaElement(this);
+					});
+				}
+				await Task.Delay(30);
+			}
+		});
+		Task.Run((Action)setTextOverlays);
+	}
+
+	private BitmapImage LoadTileBitmap(string relativePath, double decodeHeight)
+	{
+		if (string.IsNullOrEmpty(relativePath))
+		{
+			return null;
+		}
+		try
+		{
+			string fullPath = RuntimePaths.ResolveRuntimePath(relativePath);
+			if (!File.Exists(fullPath))
+			{
+				return null;
+			}
+			BitmapImage bitmapImage = new BitmapImage();
+			bitmapImage.BeginInit();
+			bitmapImage.CacheOption = BitmapCacheOption.OnLoad;
+			bitmapImage.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
+			bitmapImage.DecodePixelHeight = Math.Max(1, (int)decodeHeight);
+			bitmapImage.UriSource = new Uri(fullPath);
+			bitmapImage.EndInit();
+			bitmapImage.Freeze();
+			return bitmapImage;
+		}
+		catch (Exception ex)
+		{
+			SessionTraceLogger.Error("media-video-grid", "Failed to load tile bitmap: " + relativePath, ex);
+			return null;
+		}
+	}
+
+	private void refreshMixedGridTile()
+	{
+		if (medias.Length == 0)
+		{
+			return;
+		}
+		int index = mediasCounter % medias.Length;
+		mediasCounter++;
+		CustomUiElement tile = medias[index];
+		if (tile == null || tile.hasVideo())
+		{
+			return;
+		}
+		List<string> localGifPaths = gifPaths;
+		List<string> localLandscapePaths = imageLandscapePaths;
+		List<string> localPortraitPaths = imagePortraitPaths;
+		int gifCount = localGifPaths.Count;
+		int imageCount = localPortraitPaths.Count + localLandscapePaths.Count;
+		bool useGif = gifCount > 0 && (imageCount == 0 || random.Next(gifCount + imageCount) < gifCount);
+		if (useGif)
+		{
+			AssignGifToTile(tile, localGifPaths[random.Next(gifCount)]);
+		}
+		else
+		{
+			string path = PickRandomImagePath(localLandscapePaths, localPortraitPaths);
+			if (!string.IsNullOrEmpty(path))
+			{
+				tile.setMediaElement(loading(path), hypnosisOn, path);
+			}
+		}
+		tile.blurMediaElement(this);
+	}
+
+	private string PickRandomImagePath(List<string> landscapePaths, List<string> portraitPaths)
+	{
+		int landscapeCount = landscapePaths.Count;
+		int portraitCount = portraitPaths.Count;
+		if (landscapeCount == 0 && portraitCount == 0)
+		{
+			return "";
+		}
+		bool useLandscape = landscapeCount > 0 && (portraitCount == 0 || random.Next(landscapeCount + portraitCount) < landscapeCount);
+		return useLandscape ? landscapePaths[random.Next(landscapeCount)] : portraitPaths[random.Next(portraitCount)];
+	}
+
+	private void AssignGifToTile(CustomUiElement tile, string relativePath)
+	{
+		if (tile == null || string.IsNullOrEmpty(relativePath))
+		{
+			return;
+		}
+		string fullPath = RuntimePaths.ResolveRuntimePath(relativePath);
+		ImageBehavior.SetAnimatedSource(tile.getMediaElement(), null);
+		if (!ImageFileSafety.IsSafeForGifAnimation(fullPath, out string unsafeReason))
+		{
+			SessionTraceLogger.Info("media-gif-static", "Falling back to static frame relative=" + relativePath + " reason=" + unsafeReason);
+			BitmapImage staticBitmap = loading(relativePath);
+			if (staticBitmap != null)
+			{
+				tile.setMediaElement(staticBitmap, hypnosisOn, relativePath);
+			}
+			return;
+		}
+		try
+		{
+			BitmapImage bitmap = loading(relativePath);
+			if (bitmap == null)
+			{
+				return;
+			}
+			ImageBehavior.SetRepeatBehavior(tile.getMediaElement(), RepeatBehavior.Forever);
+			ImageBehavior.SetAnimatedSource(tile.getMediaElement(), bitmap);
+		}
+		catch (Exception ex)
+		{
+			SessionTraceLogger.Error("media-gif", "Failed to animate gif tile, falling back to static: " + relativePath, ex);
+			ImageBehavior.SetAnimatedSource(tile.getMediaElement(), null);
+			if (ex is OutOfMemoryException)
+			{
+				GC.Collect();
+				GC.WaitForPendingFinalizers();
+			}
+			BitmapImage staticBitmap = loading(relativePath);
+			if (staticBitmap != null)
+			{
+				tile.setMediaElement(staticBitmap, hypnosisOn, relativePath);
+			}
+		}
+	}
+
+	private void AssignVideoToTile(CustomUiElement tile, string relativePath)
+	{
+		if (tile == null)
+		{
+			return;
+		}
+		string fullPath = RuntimePaths.ResolveRuntimePath(relativePath);
+		if (!File.Exists(fullPath))
+		{
+			SessionTraceLogger.Error("media-video-grid", "Video file not found relative=" + relativePath);
+			return;
+		}
+		tile.setVideoSource(new Uri(fullPath, UriKind.Absolute), muted: true, delegate(object sender, RoutedEventArgs e)
+		{
+			MediaElement element = (MediaElement)sender;
+			if (element.NaturalVideoWidth > 0 && element.NaturalVideoHeight > 0)
+			{
+				videoLandscapeCache[relativePath] = element.NaturalVideoWidth >= element.NaturalVideoHeight;
+			}
+		});
+		base.Dispatcher.Invoke(delegate
+		{
+			tile.blurMediaElement(this);
+		});
+	}
+
 	private void newMedias(string path = "")
 	{
 		base.Dispatcher.InvokeAsync(delegate
@@ -979,12 +1336,12 @@ public partial class SecondWindow : Grid, IComponentConnector
 			{
 				while (imageGrid.Children.Count > 2 + medias.Length)
 				{
-					imageGrid.Children.RemoveAt(2);
+					RemoveGridChildAt(2);
 				}
 			}
 			else if (imageGrid.Children.Count > medias.Length + previousMedialength + 3)
 			{
-				imageGrid.Children.RemoveAt(2);
+				RemoveGridChildAt(2);
 			}
 		});
 	}
@@ -1216,6 +1573,10 @@ public partial class SecondWindow : Grid, IComponentConnector
 	private void videoWindow_MediaOpened(object sender, RoutedEventArgs e)
 	{
 		consecutiveVideoFailures = 0;
+		if (videoWindow.NaturalVideoWidth > 0 && videoWindow.NaturalVideoHeight > 0 && !string.IsNullOrEmpty(currentVideoRelativePath))
+		{
+			videoLandscapeCache[currentVideoRelativePath] = videoWindow.NaturalVideoWidth >= videoWindow.NaturalVideoHeight;
+		}
 		if (videoWindow.NaturalDuration.HasTimeSpan && !fromBeginning)
 		{
 			double totalSeconds = videoWindow.NaturalDuration.TimeSpan.TotalSeconds;

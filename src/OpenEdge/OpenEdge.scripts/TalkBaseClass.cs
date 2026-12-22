@@ -651,6 +651,9 @@ public class TalkBaseClass
 		case "ILLEGALCUM:":
 			mw.methodIllegalCum();
 			break;
+		case "QUICKSHOT:":
+			mw.methodQuickshot();
+			break;
 		case "BREATHPLAY:":
 			mw.methodHoldBreath();
 			break;

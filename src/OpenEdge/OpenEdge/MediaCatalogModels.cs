@@ -145,9 +145,14 @@ public sealed class MediaCatalogSnapshot
 		{
 			return false;
 		}
-		if (item.Kind == MediaKind.Image || item.Kind == MediaKind.Gif)
+		if (item.Kind == MediaKind.Image)
 		{
 			return source.ImagesEnabled;
+		}
+		if (item.Kind == MediaKind.Gif)
+		{
+			// Gifs belong to both halves; only hide them when the source has neither enabled.
+			return source.ImagesEnabled || source.VideosEnabled;
 		}
 		return source.VideosEnabled;
 	});

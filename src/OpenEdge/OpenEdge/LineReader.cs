@@ -32,6 +32,61 @@ public partial class LineReader : Window, IComponentConnector
 
 	private string[] currentStrings;
 
+	// Raw file lines, revalidated by last-write time + length so an edit on disk is still picked
+	// up immediately (modders edit these files while the app runs). Only the RAW lines are
+	// cached - filterScripts still re-evaluates every block's conditions on each call, because
+	// those depend on live game state. Before this, substituting a single @tease token re-read
+	// and re-parsed tease.txt plus tagTease.txt (about 42KB) from disk every single time.
+	private readonly Dictionary<string, CachedLines> fileLineCache = new Dictionary<string, CachedLines>(StringComparer.OrdinalIgnoreCase);
+
+	private readonly object fileLineCacheGate = new object();
+
+	private sealed class CachedLines
+	{
+		public long StampTicks;
+
+		public long Length;
+
+		public string[] Lines;
+	}
+
+	private string[] readLinesCached(string path)
+	{
+		try
+		{
+			FileInfo info = new FileInfo(path);
+			if (!info.Exists)
+			{
+				return null;
+			}
+			long stamp = info.LastWriteTimeUtc.Ticks;
+			long length = info.Length;
+			lock (fileLineCacheGate)
+			{
+				if (fileLineCache.TryGetValue(path, out CachedLines cached) && cached.StampTicks == stamp && cached.Length == length)
+				{
+					return cached.Lines;
+				}
+			}
+			string[] lines = File.ReadAllLines(path);
+			lock (fileLineCacheGate)
+			{
+				fileLineCache[path] = new CachedLines
+				{
+					StampTicks = stamp,
+					Length = length,
+					Lines = lines
+				};
+			}
+			return lines;
+		}
+		catch (Exception ex)
+		{
+			SessionTraceLogger.Error("script-read", "could not read " + path, ex);
+			return null;
+		}
+	}
+
 	public LineReader(MainWindow mw)
 	{
 		InitializeComponent();
@@ -153,11 +208,15 @@ public partial class LineReader : Window, IComponentConnector
 			int num = random.Next(0, allLines.Length);
 			if (allLines.Length > 1)
 			{
-				while (Enumerable.Contains(seenStrings, scriptName + num))
+				// Re-roll to avoid repeating a recently shown block. This used to blank a slot of
+				// the shared 100-entry ring on every attempt, which is what eventually broke the
+				// loop - but each of those blanked slots belonged to some OTHER script, so a run
+				// of collisions quietly wiped everyone else's anti-repeat history. Bound the
+				// attempts instead and leave the ring alone.
+				int attemptLimit = allLines.Length * 4;
+				for (int attempt = 0; attempt < attemptLimit && Enumerable.Contains(seenStrings, scriptName + num); attempt++)
 				{
 					num = random.Next(0, allLines.Length);
-					seenStrings[seenScriptPointer % 100] = "";
-					seenScriptPointer++;
 				}
 			}
 			seenStrings[seenScriptPointer % 100] = scriptName + num;
@@ -179,31 +238,42 @@ public partial class LineReader : Window, IComponentConnector
 		List<string> list = new List<string>();
 		foreach (string mod in mods)
 		{
-			if (File.Exists(mod + text + "\\Base\\" + fileName + ".txt"))
+			string[] baseLines = readLinesCached(mod + text + "\\Base\\" + fileName + ".txt");
+			if (baseLines != null)
 			{
-				collection = File.ReadAllLines(mod + text + "\\Base\\" + fileName + ".txt");
+				collection = baseLines;
 			}
-			if (File.Exists(mod + text + "\\Extend\\" + fileName + ".txt"))
+			string[] extendLines = readLinesCached(mod + text + "\\Extend\\" + fileName + ".txt");
+			if (extendLines != null)
 			{
-				list.AddRange(File.ReadAllLines(mod + text + "\\Extend\\" + fileName + ".txt"));
+				list.AddRange(extendLines);
 			}
 		}
 		list.AddRange(collection);
-		string[] collection2 = new string[0];
-		foreach (string item in list)
+		HashSet<string> visitedExtends = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { fileName };
+		List<string> extended = new List<string>();
+		foreach (string item in list.ToArray())
 		{
 			if (item.Contains("EXTENDS:"))
 			{
-				collection2 = canExtend(item, vocab);
+				extended.AddRange(canExtend(item, vocab, visitedExtends));
 			}
 		}
-		list.AddRange(collection2);
+		list.AddRange(extended);
 		return filterScripts(list.ToArray());
 	}
 
-	private string[] canExtend(string fileName, bool vocab = false)
+	private string[] canExtend(string extendsLine, bool vocab, HashSet<string> visitedExtends)
 	{
-		fileName = fileName.Split("EXTENDS:")[1].Trim();
+		string fileName = extendsLine.Split("EXTENDS:")[1].Trim();
+		if (!visitedExtends.Add(fileName))
+		{
+			// A cycle (a EXTENDS b, b EXTENDS a) used to recurse until the stack blew, which
+			// kills the process outright with no diagnostic.
+			readText("EXTENDS CYCLE OR DUPLICATE IGNORED: " + fileName);
+			SessionTraceLogger.Info("script-extends", "ignored already-visited EXTENDS target " + fileName);
+			return new string[0];
+		}
 		string text = "Scripts";
 		if (vocab)
 		{
@@ -213,25 +283,29 @@ public partial class LineReader : Window, IComponentConnector
 		List<string> list = new List<string>();
 		foreach (string mod in mods)
 		{
-			if (File.Exists(mod + text + "\\Base\\" + fileName + ".txt"))
+			string[] baseLines = readLinesCached(mod + text + "\\Base\\" + fileName + ".txt");
+			if (baseLines != null)
 			{
-				collection = File.ReadAllLines(mod + text + "\\Base\\" + fileName + ".txt");
+				collection = baseLines;
 			}
-			if (File.Exists(mod + text + "\\Extend\\" + fileName + ".txt"))
+			string[] extendLines = readLinesCached(mod + text + "\\Extend\\" + fileName + ".txt");
+			if (extendLines != null)
 			{
-				list.AddRange(File.ReadAllLines(mod + text + "\\Extend\\" + fileName + ".txt"));
+				list.AddRange(extendLines);
 			}
 		}
 		list.AddRange(collection);
-		string[] collection2 = new string[0];
-		foreach (string item in list)
+		// Accumulate instead of overwrite: a file with several EXTENDS: lines used to keep only
+		// whichever one happened to be processed last.
+		List<string> extended = new List<string>();
+		foreach (string item in list.ToArray())
 		{
 			if (item.Contains("EXTENDS:"))
 			{
-				collection2 = canExtend(item, vocab);
+				extended.AddRange(canExtend(item, vocab, visitedExtends));
 			}
 		}
-		list.AddRange(collection2);
+		list.AddRange(extended);
 		return list.ToArray();
 	}
 

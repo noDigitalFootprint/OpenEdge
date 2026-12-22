@@ -13,6 +13,7 @@ using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
+using WpfAnimatedGif;
 using OpenEdge; // For MediaItem and MediaBrowserFilterKind
 
 namespace OpenEdge;
@@ -244,12 +245,14 @@ public partial class ImageTagger : Page, IComponentConnector
 				currentVideo.Stop();
 				currentVideo.Source = null;
 				currentVideo.Visibility = Visibility.Collapsed;
+				ImageBehavior.SetAnimatedSource(currentGif, null);
+				currentGif.Visibility = Visibility.Collapsed;
 				currentImage.Visibility = Visibility.Visible;
 				currentImagePointer = images.IndexOf(item.RelativePath);
 				setImage();
 			}
 		}
-		else if (item.Kind == MediaKind.Video)
+		else if (item.Kind == MediaKind.Video || item.Kind == MediaKind.Gif)
 		{
 			if (videos.Contains(item.RelativePath))
 			{
@@ -257,7 +260,6 @@ public partial class ImageTagger : Page, IComponentConnector
 				typeBtn.Content = "Video";
 				currentImage.Source = null;
 				currentImage.Visibility = Visibility.Collapsed;
-				currentVideo.Visibility = Visibility.Visible;
 				currentVideoPointer = videos.IndexOf(item.RelativePath);
 				setVideo();
 			}
@@ -365,6 +367,7 @@ public partial class ImageTagger : Page, IComponentConnector
 			mediaBrowser = new MediaBrowser(mediaCatalog);
 			mediaBrowser.MediaSelected += MediaBrowser_MediaSelected;
 			mediaBrowser.MediaSelectionChanged += MediaBrowser_MediaSelectionChanged;
+			mediaBrowser.SetTagVocabulary(GetKnownTagsInOrder());
 			MediaBrowserHost.Content = mediaBrowser;
 			ApplyExplorerViewState();
 		}));
@@ -993,18 +996,105 @@ public partial class ImageTagger : Page, IComponentConnector
 		}
 		currentImage.Source = null;
 		currentImage.Visibility = Visibility.Collapsed;
-		currentVideo.Stop();
-		currentVideo.Source = null;
 		string relativePath = videos[currentVideoPointer % videos.Count];
-		if (TrySetCurrentVideoSource(relativePath))
+		if (mediaCatalog.IsGifPath(relativePath))
 		{
-			currentVideo.Visibility = Visibility.Visible;
+			currentVideo.Stop();
+			currentVideo.Source = null;
+			currentVideo.Visibility = Visibility.Collapsed;
+			TrySetCurrentGifSource(relativePath);
 		}
 		else
 		{
-			currentVideo.Visibility = Visibility.Collapsed;
+			ImageBehavior.SetAnimatedSource(currentGif, null);
+			currentGif.Visibility = Visibility.Collapsed;
+			currentVideo.Stop();
+			currentVideo.Source = null;
+			if (TrySetCurrentVideoSource(relativePath))
+			{
+				currentVideo.Visibility = Visibility.Visible;
+			}
+			else
+			{
+				currentVideo.Visibility = Visibility.Collapsed;
+			}
 		}
 		pathOfFile.Content = relativePath;
+	}
+
+	private bool TrySetCurrentGifSource(string relativePath)
+	{
+		// Release whatever the previous gif was holding before decoding a new one - WpfAnimatedGif
+		// keeps every frame decompressed in memory, so giving it a clean release point here bounds
+		// peak memory to roughly one gif's worth instead of accumulating across switches.
+		ImageBehavior.SetAnimatedSource(currentGif, null);
+		string fullPath = RuntimePaths.ResolveRuntimePath(relativePath);
+		if (!File.Exists(fullPath))
+		{
+			SessionTraceLogger.Info("tagger-gif-skip", "Skipped gif preview relative=" + relativePath);
+			currentGif.Visibility = Visibility.Collapsed;
+			return false;
+		}
+		if (!ImageFileSafety.IsSafeForGifAnimation(fullPath, out string unsafeReason))
+		{
+			SessionTraceLogger.Info("tagger-gif-static", "Falling back to static frame relative=" + relativePath + " reason=" + unsafeReason);
+			return TrySetCurrentGifStaticFallback(fullPath);
+		}
+		try
+		{
+			BitmapImage bitmapImage = new BitmapImage();
+			bitmapImage.BeginInit();
+			bitmapImage.CacheOption = BitmapCacheOption.OnLoad;
+			bitmapImage.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
+			bitmapImage.DecodePixelHeight = Math.Max(1, (int)base.ActualHeight);
+			bitmapImage.UriSource = new Uri(fullPath);
+			bitmapImage.EndInit();
+			bitmapImage.Freeze();
+			ImageBehavior.SetRepeatBehavior(currentGif, RepeatBehavior.Forever);
+			ImageBehavior.SetAnimatedSource(currentGif, bitmapImage);
+			currentGif.Visibility = Visibility.Visible;
+			return true;
+		}
+		catch (Exception ex)
+		{
+			SessionTraceLogger.Error("tagger-gif", "Failed to animate gif preview, falling back to static: " + relativePath, ex);
+			ImageBehavior.SetAnimatedSource(currentGif, null);
+			if (ex is OutOfMemoryException)
+			{
+				GC.Collect();
+				GC.WaitForPendingFinalizers();
+			}
+			return TrySetCurrentGifStaticFallback(fullPath);
+		}
+	}
+
+	private bool TrySetCurrentGifStaticFallback(string fullPath)
+	{
+		try
+		{
+			if (!ImageFileSafety.IsSafeForWpfDecode(fullPath, out _))
+			{
+				currentGif.Visibility = Visibility.Collapsed;
+				return false;
+			}
+			BitmapImage bitmapImage = new BitmapImage();
+			bitmapImage.BeginInit();
+			bitmapImage.CacheOption = BitmapCacheOption.OnLoad;
+			bitmapImage.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
+			bitmapImage.DecodePixelHeight = Math.Max(1, (int)base.ActualHeight);
+			bitmapImage.UriSource = new Uri(fullPath);
+			bitmapImage.EndInit();
+			bitmapImage.Freeze();
+			currentGif.Source = bitmapImage;
+			currentGif.Visibility = Visibility.Visible;
+			return true;
+		}
+		catch (Exception ex)
+		{
+			SessionTraceLogger.Error("tagger-gif-static", "Failed static gif fallback: " + fullPath, ex);
+			currentGif.Visibility = Visibility.Collapsed;
+			return false;
+		}
 	}
 
 	private bool TrySetCurrentVideoSource(string relativePath)
@@ -1049,7 +1139,7 @@ public partial class ImageTagger : Page, IComponentConnector
 
 	private void getVideos()
 	{
-		videos = mediaCatalog.GetActiveVideoPaths();
+		videos = mediaCatalog.GetActiveVideoAndGifPaths();
 	}
 
 	public List<string> getImagesWithTag(string[] requiredTags, string[] disallowedTags)
@@ -1194,6 +1284,8 @@ public partial class ImageTagger : Page, IComponentConnector
 			getImages();
 			currentVideo.Source = null;
 			currentVideo.Visibility = Visibility.Collapsed;
+			ImageBehavior.SetAnimatedSource(currentGif, null);
+			currentGif.Visibility = Visibility.Collapsed;
 			currentImage.Visibility = Visibility.Visible;
 		}
 		else

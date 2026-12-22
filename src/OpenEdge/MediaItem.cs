@@ -1,6 +1,7 @@
 using System;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
+using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using OpenEdge; // For MediaKind
 
@@ -9,6 +10,7 @@ namespace OpenEdge;
 public class MediaItem : INotifyPropertyChanged
 {
     private BitmapSource thumbnail;
+    private ImageSource animatedGifSource;
 
     public string FullPath { get; }
     public string RelativePath { get; }
@@ -30,8 +32,21 @@ public class MediaItem : INotifyPropertyChanged
         }
     }
 
+    public ImageSource AnimatedGifSource
+    {
+        get => animatedGifSource;
+        set
+        {
+            if (!ReferenceEquals(animatedGifSource, value))
+            {
+                animatedGifSource = value;
+                OnPropertyChanged();
+            }
+        }
+    }
+
     public event PropertyChangedEventHandler PropertyChanged;
-    
+
     // For display in UI
     public string KindString => Kind.ToString();
     public string SizeString => FormatFileSize(SizeBytes);

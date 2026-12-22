@@ -15,7 +15,7 @@
 	REPEAT @cbtBalls
 	now, where were we
 }
-ISSETTING:humiliation
+ISSETTING:humiliation ISNOSETTING:wearingChastity
 {
 	you fucking degenerate
 	I'm going to knock some sense into those @balls of yours

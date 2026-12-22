@@ -75,7 +75,7 @@ ISNOANALFIRSTDONE {
 	I'm glad that you enjoyed yourself, lets train that ass of yours a whole lot more next time
 	SETANALPREFERENCE:Like
 	SETANALTRAINING:true
-	GOTO:cont5
+	GOTO:cont6
 
 	[it was so-so]
 	SETANALPREFERENCE:Neutral

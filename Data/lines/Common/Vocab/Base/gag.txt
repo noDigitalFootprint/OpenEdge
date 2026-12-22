@@ -4,7 +4,7 @@
 	turn into a drooling mess for me, wear your gag 
 }
 ISFLAGT:petPlay{
-	@pup's don't need words now do they, wear your gag @petName
+	@pup's don't need words now do they, wear your gag GETVAR:petName
 	a cute pet like you doesn't need words to get their meaning across, wear your gag
 	be a good @boy and wear your gag for your @missTitle
 }

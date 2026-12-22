@@ -33,6 +33,9 @@ public partial class MediaBrowser : UserControl, INotifyPropertyChanged
     private MediaBrowserFilterKind _filterKind = MediaBrowserFilterKind.All;
     private string _filterSourceId = "";
     private string _filterFolderPath = "";
+    private string _filterTag = "";
+    private Dictionary<string, string> _tagMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    private IReadOnlyList<string> _tagVocabulary = Array.Empty<string>();
     private string _sortField = "Name";
     private bool _sortAscending = true;
     private bool _showThumbnails = false;
@@ -110,6 +113,7 @@ public partial class MediaBrowser : UserControl, INotifyPropertyChanged
         });
 
 		_allMedia = loadedItems;
+		_tagMap = await Task.Run(() => _mediaCatalog.GetTagMapSnapshot());
 		await Dispatcher.InvokeAsync(delegate
 		{
 			PopulateSourceFilter(loadedItems);
@@ -172,6 +176,27 @@ public partial class MediaBrowser : UserControl, INotifyPropertyChanged
                 return;
             }
 
+            ImageSource animatedGifSource = null;
+            if (item.Kind == MediaKind.Gif)
+            {
+                try
+                {
+                    animatedGifSource = await Task.Run(delegate
+                    {
+                        if (cancellationToken.IsCancellationRequested)
+                        {
+                            return null;
+                        }
+                        return GetAnimatedGifSource(item);
+                    }, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    SessionTraceLogger.Info("thumbnail-batch", "cancel generation=" + generation);
+                    return;
+                }
+            }
+
             if (cancellationToken.IsCancellationRequested || generation != _thumbnailLoadGeneration || !ShowThumbnails)
             {
                 return;
@@ -182,6 +207,7 @@ public partial class MediaBrowser : UserControl, INotifyPropertyChanged
                 if (!cancellationToken.IsCancellationRequested && generation == _thumbnailLoadGeneration && ShowThumbnails)
                 {
                     item.Thumbnail = thumbnail;
+                    item.AnimatedGifSource = animatedGifSource;
                 }
             });
         }
@@ -209,12 +235,12 @@ public partial class MediaBrowser : UserControl, INotifyPropertyChanged
         var filtered = _allMedia.Where(item =>
             (string.IsNullOrEmpty(_searchText) || 
              item.FileName.IndexOf(_searchText, StringComparison.OrdinalIgnoreCase) >= 0) &&
-            (_filterKind == MediaBrowserFilterKind.All || 
+            (_filterKind == MediaBrowserFilterKind.All ||
              (_filterKind == MediaBrowserFilterKind.Image && item.Kind == MediaKind.Image) ||
-             (_filterKind == MediaBrowserFilterKind.Video && item.Kind == MediaKind.Video) ||
-             (_filterKind == MediaBrowserFilterKind.Gif && item.Kind == MediaKind.Gif)) &&
+             (_filterKind == MediaBrowserFilterKind.Video && (item.Kind == MediaKind.Video || item.Kind == MediaKind.Gif))) &&
             (string.IsNullOrEmpty(_filterSourceId) || item.SourceId == _filterSourceId) &&
-            (string.IsNullOrEmpty(_filterFolderPath) || IsDirectlyInDirectory(item.FullPath, _filterFolderPath))
+            (string.IsNullOrEmpty(_filterFolderPath) || IsDirectlyInDirectory(item.FullPath, _filterFolderPath)) &&
+            (string.IsNullOrEmpty(_filterTag) || MatchesTagFilter(item))
         ).ToList();
 
         switch (_sortField)
@@ -237,11 +263,22 @@ public partial class MediaBrowser : UserControl, INotifyPropertyChanged
         }
         OnPropertyChanged(nameof(MediaItems));
         UpdateTilePagingStatus();
+        UpdateTagFilterStatus();
 
         if (ShowThumbnails)
         {
             StartThumbnailLoad(MediaItems);
         }
+    }
+
+    private bool MatchesTagFilter(MediaItem item)
+    {
+        // Mirror the game's own tag matching (MediaCatalogService.MatchesTags): stored tags are
+        // concatenated tag names, matched by substring. Using the same rule means the browser shows
+        // exactly the media the game treats as carrying this tag.
+        return _tagMap.TryGetValue(item.RelativePath, out string tags)
+            && !string.IsNullOrEmpty(tags)
+            && tags.IndexOf(_filterTag, StringComparison.Ordinal) >= 0;
     }
     #endregion
 
@@ -406,6 +443,43 @@ public partial class MediaBrowser : UserControl, INotifyPropertyChanged
         {
             SessionTraceLogger.Error("thumbnail-decode", "Failed to load thumbnail: " + item.FullPath, ex);
             return CreateMediaPlaceholderThumbnail(Math.Max(64, ThumbnailSize), item.Kind);
+        }
+    }
+
+    public ImageSource GetAnimatedGifSource(MediaItem item)
+    {
+        if (item == null || item.Kind != MediaKind.Gif)
+        {
+            return null;
+        }
+        if (!ImageFileSafety.IsSafeForGifAnimation(item.FullPath, out string unsafeReason))
+        {
+            // Falls back to the static Thumbnail already bound on the same Image element - large
+            // gifs decode fine as a single downsized frame, just not as a fully-decoded animation.
+            SessionTraceLogger.Info("thumbnail-skip", "Skipped animated thumbnail (using static frame): " + item.FullPath + " reason=" + unsafeReason);
+            return null;
+        }
+        try
+        {
+            var image = new BitmapImage();
+            image.BeginInit();
+            image.CacheOption = BitmapCacheOption.OnLoad;
+            image.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
+            image.DecodePixelWidth = ThumbnailSize;
+            image.UriSource = new Uri(item.FullPath);
+            image.EndInit();
+            image.Freeze();
+            return image;
+        }
+        catch (Exception ex)
+        {
+            SessionTraceLogger.Error("thumbnail-decode", "Failed to load animated thumbnail: " + item.FullPath, ex);
+            if (ex is OutOfMemoryException)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+            }
+            return null;
         }
     }
 
@@ -613,9 +687,6 @@ public partial class MediaBrowser : UserControl, INotifyPropertyChanged
                 case "Video":
                     FilterKind = MediaBrowserFilterKind.Video;
                     break;
-                case "Gif":
-                    FilterKind = MediaBrowserFilterKind.Gif;
-                    break;
                 default:
                     FilterKind = MediaBrowserFilterKind.All;
                     break;
@@ -643,6 +714,65 @@ public partial class MediaBrowser : UserControl, INotifyPropertyChanged
         }
     }
 
+    public void SetTagVocabulary(IReadOnlyList<string> tags)
+    {
+        _tagVocabulary = tags ?? Array.Empty<string>();
+        PopulateTagFilter();
+    }
+
+    private void PopulateTagFilter()
+    {
+        if (TagFilterCombo == null)
+        {
+            return;
+        }
+        string previous = _filterTag;
+        TagFilterCombo.SelectionChanged -= TagFilterCombo_SelectionChanged;
+        TagFilterCombo.Items.Clear();
+        TagFilterCombo.Items.Add(CreateComboBoxItem("All Tags", ""));
+        int selectedIndex = 0;
+        int index = 1;
+        foreach (string tag in _tagVocabulary)
+        {
+            if (string.IsNullOrWhiteSpace(tag))
+            {
+                continue;
+            }
+            TagFilterCombo.Items.Add(CreateComboBoxItem(tag, tag));
+            if (string.Equals(tag, previous, StringComparison.Ordinal))
+            {
+                selectedIndex = index;
+            }
+            index++;
+        }
+        TagFilterCombo.SelectedIndex = selectedIndex;
+        TagFilterCombo.SelectionChanged += TagFilterCombo_SelectionChanged;
+    }
+
+    private void TagFilterCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (TagFilterCombo.SelectedItem is ComboBoxItem selectedItem)
+        {
+            _filterTag = selectedItem.Tag as string ?? "";
+            ApplyFilter();
+        }
+    }
+
+    private void UpdateTagFilterStatus()
+    {
+        if (SelectAllMatchingButton != null)
+        {
+            SelectAllMatchingButton.IsEnabled = _filteredMedia.Count > 0;
+        }
+        if (TagFilterStatusText == null)
+        {
+            return;
+        }
+        TagFilterStatusText.Text = string.IsNullOrEmpty(_filterTag)
+            ? ""
+            : _filteredMedia.Count + " matching \"" + _filterTag + "\"";
+    }
+
     private void ThumbnailToggle_Click(object sender, RoutedEventArgs e)
     {
         if (ThumbnailToggle.IsChecked == true)
@@ -657,6 +787,9 @@ public partial class MediaBrowser : UserControl, INotifyPropertyChanged
             foreach (MediaItem item in _allMedia)
             {
                 item.Thumbnail = null;
+                // Clearing only the still frame left animated gifs decoding in the background,
+                // which is exactly what turning thumbnails off is meant to stop.
+                item.AnimatedGifSource = null;
             }
         }
         
@@ -835,6 +968,7 @@ public partial class MediaBrowser : UserControl, INotifyPropertyChanged
         foreach (MediaItem item in _allMedia)
         {
             item.Thumbnail = null;
+            item.AnimatedGifSource = null;
         }
         if (_useTileLayout)
         {
@@ -865,6 +999,37 @@ public partial class MediaBrowser : UserControl, INotifyPropertyChanged
             _suppressSelectionNavigation = false;
         }
         MediaSelectionChanged?.Invoke(SelectedMediaItems);
+    }
+
+    private void SelectAllMatchingButton_Click(object sender, RoutedEventArgs e)
+    {
+        // Select every item passing the current filters (not just the visible tile page), so a
+        // tag filter followed by this button selects the whole matching set ready for Move.
+        if (_useTileLayout && _tileLayoutItemLimit < _filteredMedia.Count)
+        {
+            _tileLayoutItemLimit = _filteredMedia.Count;
+            OnPropertyChanged(nameof(MediaItems));
+            UpdateTilePagingStatus();
+        }
+        SessionTraceLogger.Info("media-browser", "select all matching count=" + _filteredMedia.Count + " tag=" + _filterTag);
+        _suppressSelectionNavigation = true;
+        try
+        {
+            MediaItemsControl.SelectedItems.Clear();
+            foreach (MediaItem item in _filteredMedia)
+            {
+                MediaItemsControl.SelectedItems.Add(item);
+            }
+        }
+        finally
+        {
+            _suppressSelectionNavigation = false;
+        }
+        MediaSelectionChanged?.Invoke(SelectedMediaItems);
+        if (ShowThumbnails)
+        {
+            StartThumbnailLoad(MediaItems);
+        }
     }
 
     private void ClearSelectionButton_Click(object sender, RoutedEventArgs e)

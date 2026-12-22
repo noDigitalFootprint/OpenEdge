@@ -14,6 +14,10 @@ internal static class Program
 		ResetHarnessRuntime();
 		Run("toggle settings mirror canonical and legacy state", ToggleSettingsMirrorCanonicalAndLegacyState);
 		Run("legacy flag writes promote canonical setting state", LegacyFlagWritesPromoteCanonicalSettingState);
+		Run("quickshot tag bridges legacy flag and setting", QuickshotTagBridgesLegacyFlagAndSetting);
+		Run("tag index survives corruption and stays fresh when cleared", TagIndexSurvivesCorruptionAndStaysFreshWhenCleared);
+		Run("persistent state cache still sees external flag files", PersistentStateCacheStillSeesExternalFlagFiles);
+		Run("quickshot progression state resets", QuickshotProgressionStateResets);
 		Run("legacy adapter promotes flags values and isolates temp flags", LegacyAdapterPromotesFlagsValuesAndIsolatesTempFlags);
 		Run("all canonical aliases promote and delete", AllCanonicalAliasesPromoteAndDelete);
 		Run("legacy flag deletes clear canonical setting mirrors", LegacyFlagDeletesClearCanonicalSettingMirrors);
@@ -106,6 +110,135 @@ internal static class Program
 		AssertTrue(registry.TryApplyLegacyFlagSet("gayNo"), "legacy gayNo flag should map");
 		AssertFalse(registry.IsEnabled("gay"), "gay should be disabled from legacy no flag");
 		AssertPersistentValue("settings.gay.enabled", "False");
+	}
+
+	private static void QuickshotTagBridgesLegacyFlagAndSetting()
+	{
+		CompatibilityStateService compatibility = CreateCompatibilityService();
+		SettingsRegistry registry = new SettingsRegistry(compatibility);
+		LegacyStateAdapter legacy = new LegacyStateAdapter(compatibility, registry);
+
+		// A save made before the setting existed only has the raw quickshot flag, so the
+		// setting must read true from it or the checkbox would silently clear the tag.
+		legacy.SetFlag("quickshot");
+		AssertTrue(registry.IsEnabled("quickshot"), "quickshot setting should read the legacy flag");
+		AssertTrue(registry.IsAnswered("quickshot"), "quickshot should be answered once flagged");
+
+		// Ticking the settings checkbox has to light up every ISFLAG:quickshot line in the game.
+		CompatibilityStateService fresh = CreateCompatibilityService();
+		SettingsRegistry freshRegistry = new SettingsRegistry(fresh);
+		LegacyStateAdapter freshLegacy = new LegacyStateAdapter(fresh, freshRegistry);
+		freshRegistry.SetEnabled("quickshot", true);
+		AssertTrue(freshLegacy.HasFlag("quickshot"), "enabling the setting should write the legacy flag");
+		AssertFileExists(RuntimePaths.Flag("quickshot"), "legacy quickshot flag file should exist");
+
+		// Unticking it must clear the flag, not merely the canonical key.
+		freshRegistry.SetEnabled("quickshot", false);
+		AssertFalse(freshLegacy.HasFlag("quickshot"), "disabling the setting should clear the legacy flag");
+		AssertFileExists(RuntimePaths.Flag("quickshotNo"), "legacy quickshotNo flag file should exist");
+
+		// Denying it in illegalEdge.txt writes quickshotNo, which must disable the setting.
+		CompatibilityStateService denied = CreateCompatibilityService();
+		SettingsRegistry deniedRegistry = new SettingsRegistry(denied);
+		LegacyStateAdapter deniedLegacy = new LegacyStateAdapter(denied, deniedRegistry);
+		deniedLegacy.SetFlag("quickshotNo");
+		AssertFalse(deniedRegistry.IsEnabled("quickshot"), "quickshotNo should disable the setting");
+		AssertTrue(deniedRegistry.IsAnswered("quickshot"), "quickshotNo should still count as answered");
+
+		// registerFinish's one-off reprieve deletes quickshotNo to lift the decline. That has to
+		// leave the setting genuinely unanswered, or the tag could never be earned afterwards.
+		deniedLegacy.DeleteFlag("quickshotNo");
+		AssertFalse(deniedRegistry.IsAnswered("quickshot"), "deleting quickshotNo should clear the decline");
+		AssertFalse(deniedRegistry.IsEnabled("quickshot"), "clearing the decline should not enable the tag");
+	}
+
+	private static string MediaTagIndexFile => Path.Combine(RuntimePaths.RuntimeRoot, "media-tag-index.json");
+
+	private static void TagIndexSurvivesCorruptionAndStaysFreshWhenCleared()
+	{
+		Directory.CreateDirectory(RuntimePaths.ImagesDir);
+		string image = Path.Combine(RuntimePaths.ImagesDir, "corrupt-test.jpg");
+		File.WriteAllBytes(image, CreateBytes(40_000, 23));
+
+		MediaCatalogService catalog = new MediaCatalogService();
+		catalog.Reload();
+		catalog.SetTags("\\images\\corrupt-test.jpg", "Girl");
+		AssertFileExists(MediaTagIndexFile, "tag index should exist after tagging");
+
+		// A second save produces the rolling backup the recovery path depends on.
+		catalog.SetTags("\\images\\corrupt-test.jpg", "GirlSolo");
+		AssertFileExists(MediaTagIndexFile + ".backup", "a rolling backup should be kept");
+
+		// A truncated/garbage index must be recovered from the backup rather than throwing out
+		// of Reload() and losing the whole tag library.
+		File.WriteAllText(MediaTagIndexFile, "{ this is not json");
+		MediaCatalogService recovered = new MediaCatalogService();
+		recovered.Reload();
+		AssertEqual("Girl", recovered.GetTags("\\images\\corrupt-test.jpg"), "tags should be recovered from the backup");
+		AssertFileExists(MediaTagIndexFile + ".corrupt", "the unreadable index should be kept for inspection");
+
+		// But deliberately clearing the index must NOT be undone by the backup.
+		File.Delete(MediaTagIndexFile);
+		MediaCatalogService fresh = new MediaCatalogService();
+		fresh.Reload();
+		AssertEqual("", fresh.GetTags("\\images\\corrupt-test.jpg"), "a deleted index should start empty, not resurrect from backup");
+	}
+
+	private static void PersistentStateCacheStillSeesExternalFlagFiles()
+	{
+		CompatibilityStateService compatibility = CreateCompatibilityService();
+		compatibility.SetPersistentValue("cachedKey", "one");
+
+		// Warm the in-memory fast path, then confirm it is actually serving reads.
+		AssertEqual("one", compatibility.GetPersistentValue("cachedKey"), "known key should read back");
+		AssertTrue(compatibility.PersistentEntryExists("cachedKey"), "known key should exist");
+
+		// FrameWindow, HomeworkScreen and Page1 all write flag files directly, bypassing this
+		// service. A key it has never seen must still be discovered by the legacy scan even
+		// after the cache is warm.
+		Directory.CreateDirectory(RuntimePaths.FlagsDir);
+		File.WriteAllText(RuntimePaths.Flag("writtenBehindOurBack"), "42");
+		AssertTrue(compatibility.PersistentEntryExists("writtenBehindOurBack"), "externally written flag should still be discovered");
+		AssertEqual("42", compatibility.GetPersistentValue("writtenBehindOurBack"), "externally written value should be read");
+
+		// A rewrite with the same value skips the JSON save; the value must still be correct and
+		// the legacy mirror must still exist afterwards.
+		compatibility.SetPersistentValue("cachedKey", "one");
+		AssertEqual("one", compatibility.GetPersistentValue("cachedKey"), "unchanged rewrite should keep the value");
+		AssertFileExists(RuntimePaths.Flag("cachedKey"), "unchanged rewrite should still mirror the legacy flag");
+
+		compatibility.SetPersistentValue("cachedKey", "two");
+		AssertEqual("two", compatibility.GetPersistentValue("cachedKey"), "changed value should be visible");
+		AssertEqual("two", File.ReadAllText(RuntimePaths.Flag("cachedKey")), "changed value should reach the legacy flag file");
+
+		// And it must survive a fresh service instance reading the file back from disk.
+		CompatibilityStateService reopened = new CompatibilityStateService();
+		reopened.EnsureInitialized();
+		AssertEqual("two", reopened.GetPersistentValue("cachedKey"), "value should persist across a reload");
+
+		compatibility.DeletePersistentValue("cachedKey");
+		AssertFalse(compatibility.PersistentEntryExists("cachedKey"), "deleted key should be gone");
+	}
+
+	private static void QuickshotProgressionStateResets()
+	{
+		CompatibilityStateService compatibility = CreateCompatibilityService();
+		SettingsRegistry registry = new SettingsRegistry(compatibility);
+		LegacyStateAdapter legacy = new LegacyStateAdapter(compatibility, registry);
+
+		registry.SetEnabled("quickshot", true);
+		legacy.SetVar("quickshotStrikes", "4");
+		legacy.SetFlag("quickshotPending");
+		legacy.SetFlag("quickshotDenied");
+
+		registry.ResetAllSettingsState();
+		AssertFalse(registry.IsEnabled("quickshot"), "quickshot should reset disabled");
+		AssertFalse(registry.IsAnswered("quickshot"), "quickshot should reset unanswered");
+		// These three are swept via the definition's RelatedLegacyKeys; without them a reset
+		// would leave a pending tag or a spent denial behind.
+		AssertEqual("0", legacy.GetVar("quickshotStrikes", "0"), "strike counter should reset");
+		AssertFalse(legacy.HasFlag("quickshotPending"), "pending tag should be cleared by a reset");
+		AssertFalse(legacy.HasFlag("quickshotDenied"), "spent denial should be cleared by a reset");
 	}
 
 	private static void LegacyAdapterPromotesFlagsValuesAndIsolatesTempFlags()
@@ -595,9 +728,17 @@ internal static class Program
 		AssertEqual(1, diagnostics.ExactPathMatches, "diagnostics should count exact matches");
 		AssertEqual(1, diagnostics.ResolverMatches, "diagnostics should count resolver matches");
 
+		// tags.txt is legacy INPUT only: "Read for compatibility, but not created or written by
+		// OpenEdge" (README). SaveLegacyTags was deliberately reduced to a no-op, so a tag edit
+		// must land in the canonical store and leave the legacy file untouched.
+		string legacyBefore = File.ReadAllText(RuntimePaths.TagsFile);
 		catalog.SetTags("\\images\\exact.jpg", "GirlSolo");
-		string mirror = File.ReadAllText(RuntimePaths.TagsFile);
-		AssertTrue(mirror.Contains("\\images\\exact.jpgkljnrbkrbasxalkxmbtGirlSolo"), "legacy mirror should write current identity tags");
+		AssertEqual("GirlSolo", catalog.GetTags("\\images\\exact.jpg"), "canonical store should hold the edited tags");
+		AssertEqual(legacyBefore, File.ReadAllText(RuntimePaths.TagsFile), "legacy tags.txt must not be rewritten");
+
+		MediaCatalogService reopened = new MediaCatalogService();
+		reopened.Reload();
+		AssertEqual("GirlSolo", reopened.GetTags("\\images\\exact.jpg"), "edited tags should survive a catalog reload");
 	}
 
 	private static void MediaTagCompatibilityReportsAmbiguousLegacyClaims()

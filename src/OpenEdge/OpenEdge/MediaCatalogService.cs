@@ -12,7 +12,7 @@ public sealed class MediaCatalogService
 {
 	private const string LegacyTagSeparator = "kljnrbkrbasxalkxmbt";
 
-	private static readonly string[] ImageExtensions = new string[6] { ".jpg", ".jpeg", ".png", ".bmp", ".webp", ".gif" };
+	private static readonly string[] ImageExtensions = new string[7] { ".jpg", ".jpeg", ".png", ".bmp", ".webp", ".gif", ".avif" };
 
 	private static readonly string[] VideoExtensions = new string[4] { ".mp4", ".mpeg", ".mp3", ".wmv" };
 
@@ -24,6 +24,8 @@ public sealed class MediaCatalogService
 
 	private MediaCatalogSnapshot snapshot = new MediaCatalogSnapshot();
 	private readonly object snapshotLock = new object();
+
+	private readonly object reloadGate = new object();
 
 	public MediaCatalogService()
 	{
@@ -43,7 +45,21 @@ public sealed class MediaCatalogService
 		}
 	}
 
+	// MediaSourcesPage.Back_Click kicks off ImageTagger.reloadImagesVideosTags() and
+	// MainWindow.reloadImagesVideos() back to back, each on its own unawaited Task.Run, so two
+	// reloads really do run at once. Only the final snapshot swap used to be guarded, leaving
+	// both threads reading and writing media-tag-index.json simultaneously - whichever lost the
+	// race threw an unobserved IOException and silently abandoned its reload. A dedicated gate
+	// (not snapshotLock, which readers hold) serialises them without blocking lookups.
 	public void Reload()
+	{
+		lock (reloadGate)
+		{
+			ReloadCore();
+		}
+	}
+
+	private void ReloadCore()
 	{
 		var newSnapshot = new MediaCatalogSnapshot();
 		List<MediaSourceDefinition> sources = LoadSources();
@@ -132,14 +148,29 @@ public sealed class MediaCatalogService
 		}
 	}
 
+	public List<string> GetActiveVideoAndGifPaths()
+	{
+		lock (snapshotLock)
+		{
+			return snapshot.ActiveItems.Where(delegate(MediaItemRecord item)
+			{
+				return item.Kind == MediaKind.Video || item.Kind == MediaKind.Gif;
+			}).Select(delegate(MediaItemRecord item)
+			{
+				return item.RelativePath;
+			}).ToList();
+		}
+	}
+
 	public List<string> GetTaggedImagePaths(string lookedForTag)
 	{
 		lock (snapshotLock)
 		{
-			return GetTaggedMedia(new string[1] { lookedForTag }, Array.Empty<string>()).Where(delegate(string path)
+			// Matches IsImagePath: a gif counts as an image here.
+			return FilterTaggedPathsByKind(GetTaggedMedia(new string[1] { lookedForTag }, Array.Empty<string>()), delegate(MediaKind kind)
 			{
-				return path.StartsWith("\\images\\", StringComparison.OrdinalIgnoreCase) || path.StartsWith("/images/", StringComparison.OrdinalIgnoreCase);
-			}).ToList();
+				return kind == MediaKind.Image || kind == MediaKind.Gif;
+			});
 		}
 	}
 
@@ -147,11 +178,29 @@ public sealed class MediaCatalogService
 	{
 		lock (snapshotLock)
 		{
-			return GetTaggedMedia(new string[1] { lookedForTag }, Array.Empty<string>()).Where(delegate(string path)
+			// Matches IsVideoPath.
+			return FilterTaggedPathsByKind(GetTaggedMedia(new string[1] { lookedForTag }, Array.Empty<string>()), delegate(MediaKind kind)
 			{
-				return path.StartsWith("\\videos\\", StringComparison.OrdinalIgnoreCase) || path.StartsWith("/videos/", StringComparison.OrdinalIgnoreCase);
-			}).ToList();
+				return kind == MediaKind.Video;
+			});
 		}
+	}
+
+	// These used to test the relative path for a literal images/videos folder prefix, left over
+	// from when all media lived in those two fixed folders. A media source the user adds from
+	// anywhere else on disk produces a relative path that cannot match, so tagged lookups
+	// silently returned nothing for it. Caller must hold snapshotLock.
+	private List<string> FilterTaggedPathsByKind(List<string> taggedPaths, Func<MediaKind, bool> kindMatches)
+	{
+		Dictionary<string, MediaKind> kindByPath = new Dictionary<string, MediaKind>(StringComparer.OrdinalIgnoreCase);
+		foreach (MediaItemRecord item in snapshot.Items)
+		{
+			kindByPath[item.RelativePath] = item.Kind;
+		}
+		return taggedPaths.Where(delegate(string path)
+		{
+			return kindByPath.TryGetValue(path, out MediaKind kind) && kindMatches(kind);
+		}).ToList();
 	}
 
 	public bool IsVideoPath(string relativePath)
@@ -178,6 +227,18 @@ public sealed class MediaCatalogService
 		}
 	}
 
+	public bool IsGifPath(string relativePath)
+	{
+		lock (snapshotLock)
+		{
+			MediaItemRecord item = snapshot.Items.Find(delegate(MediaItemRecord candidate)
+			{
+				return string.Equals(candidate.RelativePath, relativePath, StringComparison.OrdinalIgnoreCase);
+			});
+			return item != null && item.Kind == MediaKind.Gif;
+		}
+	}
+
 	public string GetTags(string relativePath)
 	{
 		lock (snapshotLock)
@@ -194,6 +255,13 @@ public sealed class MediaCatalogService
 	{
 		lock (snapshotLock)
 		{
+			// The tagger calls this on every navigation click, not only on an actual edit, and
+			// each call used to re-serialise and rewrite the entire tag index. ApplyBulkTags
+			// already guards its save the same way.
+			if (string.Equals(GetTagsNoLock(relativePath) ?? "", tags ?? "", StringComparison.Ordinal))
+			{
+				return;
+			}
 			SetTagsNoSave(relativePath, tags);
 			tagCompatibilityAdapter.SaveLegacyTags(snapshot);
 			SaveIdentityStore(snapshot);
@@ -633,11 +701,18 @@ public sealed class MediaCatalogService
 			{
 				continue;
 			}
-			if ((kind.Value == MediaKind.Image || kind.Value == MediaKind.Gif) && !source.ImagesEnabled)
+			if (kind.Value == MediaKind.Image && !source.ImagesEnabled)
 			{
 				continue;
 			}
 			if (kind.Value == MediaKind.Video && !source.VideosEnabled)
+			{
+				continue;
+			}
+			// A gif is both image-like and video-like, so exclude it only when the source has
+			// BOTH disabled. Gating on VideosEnabled alone dropped every gif in an images-only
+			// source (the legacy Images folder) from the catalog entirely.
+			if (kind.Value == MediaKind.Gif && !source.ImagesEnabled && !source.VideosEnabled)
 			{
 				continue;
 			}
@@ -727,17 +802,65 @@ public sealed class MediaCatalogService
 		return tagCompatibilityAdapter.LastDiagnostics;
 	}
 
+	// media-tag-index.json holds every tag the user has ever applied. A half-written or
+	// unparseable file used to throw straight out of Reload(); now we keep a rolling backup and
+	// fall back to it, so a bad write can never cost the whole tag library.
 	private MediaIdentityStore LoadIdentityStore()
 	{
-		if (File.Exists(identityFilePath))
+		// No index at all is a legitimate fresh start, so do NOT reach for the backup there -
+		// that would resurrect tags the user deliberately cleared. The backup exists only to
+		// rescue an index that is present but unreadable.
+		if (!File.Exists(identityFilePath))
 		{
-			MediaIdentityStore store = JsonSerializer.Deserialize<MediaIdentityStore>(File.ReadAllText(identityFilePath));
-			if (store != null)
-			{
-				return store;
-			}
+			return new MediaIdentityStore();
+		}
+		if (TryLoadIdentityStoreFrom(identityFilePath, out MediaIdentityStore store))
+		{
+			return store;
+		}
+		string backupPath = identityFilePath + ".backup";
+		if (TryLoadIdentityStoreFrom(backupPath, out MediaIdentityStore backupStore))
+		{
+			SessionTraceLogger.Error("media-tags", "tag index was unreadable; recovered from " + backupPath);
+			return backupStore;
 		}
 		return new MediaIdentityStore();
+	}
+
+	private static bool TryLoadIdentityStoreFrom(string path, out MediaIdentityStore store)
+	{
+		store = null;
+		if (!File.Exists(path))
+		{
+			return false;
+		}
+		try
+		{
+			store = JsonSerializer.Deserialize<MediaIdentityStore>(File.ReadAllText(path));
+			return store != null;
+		}
+		catch (Exception ex)
+		{
+			SessionTraceLogger.Error("media-tags", "could not read tag index " + path, ex);
+			TryPreserveCorruptFile(path);
+			return false;
+		}
+	}
+
+	private static void TryPreserveCorruptFile(string path)
+	{
+		try
+		{
+			string corruptPath = path + ".corrupt";
+			if (!File.Exists(corruptPath))
+			{
+				File.Copy(path, corruptPath);
+				SessionTraceLogger.Error("media-tags", "kept an unreadable tag index for recovery at " + corruptPath);
+			}
+		}
+		catch
+		{
+		}
 	}
 
 	private void SaveIdentityStore(MediaCatalogSnapshot targetSnapshot)
@@ -753,7 +876,32 @@ public sealed class MediaCatalogService
 		{
 			WriteIndented = true
 		});
-		File.WriteAllText(identityFilePath, json);
+		string tempPath = identityFilePath + ".tmp";
+		try
+		{
+			File.WriteAllText(tempPath, json);
+			if (File.Exists(identityFilePath))
+			{
+				// Keep the last good copy before swapping the new one in.
+				File.Copy(identityFilePath, identityFilePath + ".backup", overwrite: true);
+			}
+			File.Move(tempPath, identityFilePath, overwrite: true);
+		}
+		catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+		{
+			SessionTraceLogger.Error("media-tags", "atomic tag index write failed, falling back to direct write", ex);
+			File.WriteAllText(identityFilePath, json);
+			try
+			{
+				if (File.Exists(tempPath))
+				{
+					File.Delete(tempPath);
+				}
+			}
+			catch
+			{
+			}
+		}
 	}
 
 	private MediaIdentityRecord ResolveIdentity(MediaItemRecord item, Dictionary<string, MediaIdentityRecord> identitiesByPath, List<MediaIdentityRecord> unboundIdentities)
@@ -936,12 +1084,33 @@ public sealed class MediaCatalogService
 
 	private static IEnumerable<string> SearchSubFolders(string currentDirectory)
 	{
+		// A media source can be any folder the user picks, so one unreadable subfolder (a
+		// protected system directory, a cloud placeholder, a folder deleted mid-scan on a
+		// network share) must not abort the whole catalog reload. MediaSourcesPage's own
+		// folder walk already guards the same way.
 		List<string> files = new List<string>();
-		foreach (string directory in Directory.GetDirectories(currentDirectory))
+		string[] directories;
+		try
+		{
+			directories = Directory.GetDirectories(currentDirectory);
+		}
+		catch (Exception ex) when (ex is UnauthorizedAccessException || ex is IOException)
+		{
+			SessionTraceLogger.Info("media-scan", "skipping unreadable folder " + currentDirectory + ": " + ex.GetType().Name);
+			return files;
+		}
+		foreach (string directory in directories)
 		{
 			files.AddRange(SearchSubFolders(directory));
 		}
-		files.AddRange(Directory.GetFiles(currentDirectory));
+		try
+		{
+			files.AddRange(Directory.GetFiles(currentDirectory));
+		}
+		catch (Exception ex) when (ex is UnauthorizedAccessException || ex is IOException)
+		{
+			SessionTraceLogger.Info("media-scan", "skipping unreadable files in " + currentDirectory + ": " + ex.GetType().Name);
+		}
 		return files;
 	}
 

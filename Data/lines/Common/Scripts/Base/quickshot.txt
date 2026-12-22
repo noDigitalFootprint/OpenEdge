@@ -1,0 +1,100 @@
+START: {
+STOPSTROKING:
+MOOD:5
+}
+
+{
+that's it then
+I've been keeping count @subTitle
+every single time you've tipped over before I was anywhere near done with you
+and the number has gotten too embarrassing to ignore
+I kept telling myself you were just overexcited
+that you'd build some stamina once you got used to me
+but you haven't built anything
+you fold the second your @cock gets any real attention
+}
+
+{
+I want you to sit there and think about how long that lasted
+not how good it felt, how long it lasted
+because it was nothing
+it was embarrassing
+and it wasn't the first time, or the second
+you've done this over and over again
+at some point a pattern stops being bad luck and starts being what you are
+}
+
+{
+do you know what the worst part is?
+I wasn't even trying hard
+I was barely getting started with you
+I had a whole evening planned for that @cock and you threw it away in minutes
+you didn't even make me work for it
+there's no satisfaction in breaking something that falls apart on its own
+}
+
+ISSETTING:sph
+{
+I used to think your problem was just that your @cock is pathetic to look at
+but a small @cock can still be trained to last
+yours can't even manage that much
+so now it's small AND useless
+a stubby little thing that leaks the moment it's touched
+there is genuinely nothing about it worth keeping around
+}
+
+ISSETTING:humiliation
+{
+let's be honest about what just happened
+you lost
+to your own hand
+a grown @man beaten by five minutes of attention
+imagine if that had been a real person underneath you
+imagine the look on their face when you went rigid and collapsed before they'd even settled in
+they'd be too polite to say anything
+and you'd know exactly what they were thinking
+}
+
+ISFLAG:quickshotDenied
+{
+do you remember looking me in the eye and telling me you weren't a quickshot?
+I let you have that one
+I thought the denial might motivate you to prove it
+instead you've spent every session since proving me right
+you don't get to argue with the count @subTitle
+you made a claim and your own @cock has been contradicting you ever since
+}
+
+V>2:quickshotStrikes
+{
+I've lost count of how many times I've watched you do this
+no, that's a lie, I haven't lost count at all, I have the exact number
+and it's humiliating
+most @boys would have improved by now, or at least learned to fake it
+you've just gotten faster
+at this rate you'll be finishing before I've said hello
+}
+
+END: {
+SETSETTING:quickshot,true DELFLAG:quickshotPending
+so I'm making it official
+from now on you're a quickshot
+that's not an insult, it's a label, it's what you are and it's what I'll call you
+I'll be using it, and you'll answer to it
+every time I open my mouth you'll be reminded of exactly how long you last
+ISSETTING:chastity GOTO:cage
+and since I can't trust that @cock of yours, I'll simply stop caring about it
+GOTO:done
+(cage)
+and a quickshot doesn't get to keep playing with the thing that keeps failing
+you've proven you can't be trusted with it
+so it's going away
+I'm not taking it away as a punishment, I'm taking it away because it's useless to me
+there is no reason to keep a @cock accessible when it can't perform
+from now on we'll work with the parts of you that actually last
+your ass, your balls, your nipples
+things I can keep hurting long after your @cock would have given up
+go and get the cage, quickshot
+CHASTITYON:
+(done)
+}

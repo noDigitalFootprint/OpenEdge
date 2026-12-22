@@ -12,6 +12,8 @@ public class CustomUiElement : Grid
 
 	private Image copyImage;
 
+	private MediaElement videoElement;
+
 	private bool landscapeMode;
 
 	public TextBlock textBlock;
@@ -62,12 +64,20 @@ public class CustomUiElement : Grid
 			blurEffect.KernelType = KernelType.Gaussian;
 			blurEffect.Radius = 60f * sW.censorIntensity;
 			mediaElement.Effect = blurEffect;
+			if (videoElement != null)
+			{
+				videoElement.Effect = blurEffect;
+			}
 			textBlockVisible();
 		}
 		else
 		{
 			currentlyCensored = false;
 			mediaElement.Effect = null;
+			if (videoElement != null)
+			{
+				videoElement.Effect = null;
+			}
 			textBlock.Visibility = Visibility.Hidden;
 		}
 	}
@@ -97,6 +107,56 @@ public class CustomUiElement : Grid
 	public void textBlockVisible()
 	{
 		textBlock.Visibility = Visibility.Visible;
+	}
+
+	public void setVideoSource(Uri source, bool muted, RoutedEventHandler onOpened = null)
+	{
+		base.Dispatcher.Invoke(delegate
+		{
+			if (videoElement == null)
+			{
+				videoElement = new MediaElement
+				{
+					LoadedBehavior = MediaState.Manual,
+					UnloadedBehavior = MediaState.Stop,
+					Stretch = mediaElement.Stretch,
+					HorizontalAlignment = mediaElement.HorizontalAlignment,
+					VerticalAlignment = mediaElement.VerticalAlignment
+				};
+				videoElement.MediaEnded += delegate
+				{
+					videoElement.Position = TimeSpan.Zero;
+					videoElement.Play();
+				};
+				base.Children.Add(videoElement);
+				mediaElement.Visibility = Visibility.Collapsed;
+				copyImage.Visibility = Visibility.Collapsed;
+			}
+			if (onOpened != null)
+			{
+				videoElement.MediaOpened += onOpened;
+			}
+			videoElement.IsMuted = muted;
+			videoElement.Source = source;
+			videoElement.Play();
+		});
+	}
+
+	public bool hasVideo()
+	{
+		return videoElement != null;
+	}
+
+	public void stopVideo()
+	{
+		if (videoElement != null)
+		{
+			base.Dispatcher.Invoke(delegate
+			{
+				videoElement.Stop();
+				videoElement.Source = null;
+			});
+		}
 	}
 
 	public Image getMediaElement()
