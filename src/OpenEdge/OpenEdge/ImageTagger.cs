@@ -541,14 +541,18 @@ public partial class ImageTagger : Page, IComponentConnector
 		}).ToArray();
 		tagNames = new List<string>();
 		tags = new List<string>();
-		List<string> list = new List<string>();
+		// Was three List.Contains scans per tagged item - against images, videos and a running
+		// dedupe list - so this grew as tagged-count x library-size. On a few thousand files
+		// that is tens of millions of string comparisons every time tags are reloaded.
+		HashSet<string> knownMedia = new HashSet<string>(images, StringComparer.OrdinalIgnoreCase);
+		knownMedia.UnionWith(videos);
+		HashSet<string> alreadyAdded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 		foreach (KeyValuePair<string, string> item2 in tagMap)
 		{
-			if ((images.Contains(item2.Key) || videos.Contains(item2.Key)) && !list.Contains(item2.Key))
+			if (knownMedia.Contains(item2.Key) && alreadyAdded.Add(item2.Key))
 			{
 				tagNames.Add(item2.Key);
 				tags.Add(item2.Value);
-				list.Add(item2.Key);
 			}
 		}
 	}
