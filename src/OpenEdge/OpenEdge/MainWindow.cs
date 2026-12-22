@@ -2629,22 +2629,8 @@ public partial class MainWindow : Page, IComponentConnector
 	// ===== Quickshot: earning the "can't last" tag by finishing too quickly, too often =====
 	// The quickshot flag already gates a large amount of taunting vocab across the game, but it
 	// could only ever be earned by the user admitting to it during an illegal edge. These helpers
-	// let the session notice it on its own: every finish is measured, a finish with no stamina
-	// behind it is a strike, and enough strikes earn the tag permanently.
-
-	// A finish faster than this (seconds of actual stroking) counts as a strike.
-	private const int quickshotSecondsToLast = 150;
-
-	// ...so does a finish reached with fewer edges than this.
-	private const int quickshotEdgesToLast = 2;
-
-	// Cumming without permission is more damning, so the bar is raised for it.
-	private const int quickshotIllegalSecondsToLast = 240;
-
-	private const int quickshotIllegalEdgesToLast = 3;
-
-	// Strikes needed before the tag sticks.
-	private const int quickshotStrikesToTag = 3;
+	// let the session notice it on its own. The rules themselves live in QuickshotPolicy, free of
+	// session state so they can be tested; this half just measures and applies the result.
 
 	public int getQuickshotStrikes()
 	{
@@ -2672,40 +2658,39 @@ public partial class MainWindow : Page, IComponentConnector
 		{
 			return;
 		}
-		// If the clock never started, no stroking happened this session and there is nothing to
-		// measure. This is what keeps reporting.txt's retroactive "I've had an orgasm" confession
-		// - which runs before any stroking, about a session that is already over - from being
-		// judged against a clock that has barely started.
-		if (!quickshotClock.IsRunning)
-		{
-			SessionTraceLogger.Info("quickshot", "finish not judged, no stroking measured this session");
-			return;
-		}
-		quickshotFinishJudged = true;
+		// A clock that never started means no stroking happened this session. That is what keeps
+		// reporting.txt's retroactive "I've had an orgasm" confession - which runs before any
+		// stroking, about a session that is already over - from being judged here.
+		bool strokingMeasured = quickshotClock.IsRunning;
 		int secondsLasted = (int)quickshotClock.Elapsed.TotalSeconds;
-		quickshotClock.Reset();
-		setVar("timeToFinish", secondsLasted.ToString() ?? "");
-		int secondsNeeded = (illegal ? quickshotIllegalSecondsToLast : quickshotSecondsToLast);
-		int edgesNeeded = (illegal ? quickshotIllegalEdgesToLast : quickshotEdgesToLast);
-		bool tooQuick = secondsLasted < secondsNeeded || edgesDone < edgesNeeded;
-		SessionTraceLogger.Info("quickshot", "finish illegal=" + illegal + " seconds=" + secondsLasted + " edges=" + edgesDone + " tooQuick=" + tooQuick);
-		if (!tooQuick)
+		if (strokingMeasured)
 		{
-			return;
+			quickshotFinishJudged = true;
+			quickshotClock.Reset();
+			setVar("timeToFinish", secondsLasted.ToString() ?? "");
 		}
-		int strikes = getQuickshotStrikes() + 1;
-		setVar("quickshotStrikes", strikes.ToString() ?? "");
-		SessionTraceLogger.Info("quickshot", "strike " + strikes + "/" + quickshotStrikesToTag);
-		if (isSettingEnabled("quickshot") || strikes < quickshotStrikesToTag)
+		int strikesAfter;
+		QuickshotFinishOutcome outcome = QuickshotPolicy.Evaluate(
+			illegal,
+			strokingMeasured,
+			secondsLasted,
+			edgesDone,
+			getQuickshotStrikes(),
+			isSettingEnabled("quickshot"),
+			isSettingDeclined("quickshot"),
+			getFlag("quickshotDenied"),
+			out strikesAfter);
+		SessionTraceLogger.Info("quickshot", "finish illegal=" + illegal + " seconds=" + secondsLasted + " edges=" + edgesDone + " outcome=" + outcome);
+		switch (outcome)
 		{
+		case QuickshotFinishOutcome.NotMeasured:
+		case QuickshotFinishOutcome.Lasted:
 			return;
-		}
-		if (isSettingDeclined("quickshot") && !getFlag("quickshotDenied"))
-		{
-			// They have said they are not a quickshot, either in the settings menu or to my face.
-			// That buys one reprieve and nothing more: the count starts over, the denial is spent,
-			// and the next time they rack up this many strikes the label sticks.
-			setVar("quickshotStrikes", "0");
+		case QuickshotFinishOutcome.Strike:
+			setVar("quickshotStrikes", strikesAfter.ToString() ?? "");
+			return;
+		case QuickshotFinishOutcome.ReprieveSpent:
+			setVar("quickshotStrikes", strikesAfter.ToString() ?? "");
 			// Drop any speech still owed from a previous threshold, so lifting the decline below
 			// cannot let a stale pending tag land without a fresh run of strikes behind it.
 			deletePersistentFlag("quickshotPending");
@@ -2714,13 +2699,14 @@ public partial class MainWindow : Page, IComponentConnector
 			// it back at them when the label finally lands.
 			deletePersistentFlag("quickshotNo");
 			setPersistentFlag("quickshotDenied");
-			SessionTraceLogger.Info("quickshot", "tag withheld, declined once - strikes reset");
+			return;
+		default:
+			setVar("quickshotStrikes", strikesAfter.ToString() ?? "");
+			// quickshot.txt does the actual SETSETTING write so the state change stays next to
+			// the dialogue that announces it, and clears this flag once it has been spoken.
+			setPersistentFlag("quickshotPending");
 			return;
 		}
-		// quickshot.txt does the actual SETSETTING write so the state change stays next to the
-		// dialogue that announces it, and clears this flag once it has been spoken.
-		setPersistentFlag("quickshotPending");
-		SessionTraceLogger.Info("quickshot", "tag earned, quickshot speech pending");
 	}
 
 	// Hands the session over to the tagging script. Backs the QUICKSHOT: directive.
@@ -5147,7 +5133,7 @@ public partial class MainWindow : Page, IComponentConnector
 	{
 		base.Dispatcher.Invoke(delegate
 		{
-			setVar("quickshotStrikes", (quickshotStrikesToTag - 1).ToString() ?? "");
+			setVar("quickshotStrikes", (QuickshotPolicy.StrikesToTag - 1).ToString() ?? "");
 			deletePersistentFlag("quickshotDenied");
 			deletePersistentFlag("quickshotNo");
 			quickshotFinishJudged = false;

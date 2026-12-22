@@ -14,6 +14,8 @@ internal static class Program
 		ResetHarnessRuntime();
 		Run("toggle settings mirror canonical and legacy state", ToggleSettingsMirrorCanonicalAndLegacyState);
 		Run("legacy flag writes promote canonical setting state", LegacyFlagWritesPromoteCanonicalSettingState);
+		Run("quickshot policy judges a finish", QuickshotPolicyJudgesAFinish);
+		Run("quickshot policy spends a denial exactly once", QuickshotPolicySpendsADenialExactlyOnce);
 		Run("quickshot tag bridges legacy flag and setting", QuickshotTagBridgesLegacyFlagAndSetting);
 		Run("tag index survives corruption and stays fresh when cleared", TagIndexSurvivesCorruptionAndStaysFreshWhenCleared);
 		Run("persistent state cache still sees external flag files", PersistentStateCacheStillSeesExternalFlagFiles);
@@ -110,6 +112,58 @@ internal static class Program
 		AssertTrue(registry.TryApplyLegacyFlagSet("gayNo"), "legacy gayNo flag should map");
 		AssertFalse(registry.IsEnabled("gay"), "gay should be disabled from legacy no flag");
 		AssertPersistentValue("settings.gay.enabled", "False");
+	}
+
+	private static void QuickshotPolicyJudgesAFinish()
+	{
+		// A permitted finish with real stamina behind it is not a strike.
+		AssertFalse(QuickshotPolicy.IsTooQuick(illegal: false, secondsLasted: 600, edgesDone: 9), "a long, well-edged finish should pass");
+		// Either measure failing on its own is enough.
+		AssertTrue(QuickshotPolicy.IsTooQuick(illegal: false, secondsLasted: 30, edgesDone: 9), "finishing in 30 seconds is too quick");
+		AssertTrue(QuickshotPolicy.IsTooQuick(illegal: false, secondsLasted: 600, edgesDone: 0), "finishing with no edges is too quick");
+		// Cumming without permission is judged against a higher bar.
+		AssertFalse(QuickshotPolicy.IsTooQuick(illegal: false, secondsLasted: 200, edgesDone: 5), "200s is fine with permission");
+		AssertTrue(QuickshotPolicy.IsTooQuick(illegal: true, secondsLasted: 200, edgesDone: 5), "200s is too quick without permission");
+
+		int strikes;
+		// Nothing is judged when no stroking was measured - this is the retroactive-confession case.
+		AssertEqual(QuickshotFinishOutcome.NotMeasured,
+			QuickshotPolicy.Evaluate(illegal: true, strokingMeasured: false, secondsLasted: 0, edgesDone: 0, strikesBefore: 2, alreadyTagged: false, hasDeclined: false, denialAlreadySpent: false, out strikes),
+			"an unmeasured finish must not be judged");
+		AssertEqual(2, strikes, "an unmeasured finish must not move the count");
+
+		// Three quick finishes earn the tag, and not before.
+		AssertEqual(QuickshotFinishOutcome.Strike,
+			QuickshotPolicy.Evaluate(illegal: false, strokingMeasured: true, secondsLasted: 10, edgesDone: 0, strikesBefore: 0, alreadyTagged: false, hasDeclined: false, denialAlreadySpent: false, out strikes),
+			"first quick finish is a strike");
+		AssertEqual(1, strikes, "strike count should advance");
+		AssertEqual(QuickshotFinishOutcome.TagEarned,
+			QuickshotPolicy.Evaluate(illegal: false, strokingMeasured: true, secondsLasted: 10, edgesDone: 0, strikesBefore: QuickshotPolicy.StrikesToTag - 1, alreadyTagged: false, hasDeclined: false, denialAlreadySpent: false, out strikes),
+			"reaching the threshold earns the tag");
+		AssertEqual(QuickshotPolicy.StrikesToTag, strikes, "the earning strike should still be counted");
+
+		// Already tagged: keep counting, never re-earn.
+		AssertEqual(QuickshotFinishOutcome.Strike,
+			QuickshotPolicy.Evaluate(illegal: false, strokingMeasured: true, secondsLasted: 10, edgesDone: 0, strikesBefore: 9, alreadyTagged: true, hasDeclined: false, denialAlreadySpent: false, out strikes),
+			"an already tagged user should not re-earn the tag");
+		AssertEqual(10, strikes, "strikes keep climbing after tagging");
+	}
+
+	private static void QuickshotPolicySpendsADenialExactlyOnce()
+	{
+		int strikes;
+		// Denying it buys one reprieve: the count restarts instead of the tag landing.
+		AssertEqual(QuickshotFinishOutcome.ReprieveSpent,
+			QuickshotPolicy.Evaluate(illegal: false, strokingMeasured: true, secondsLasted: 10, edgesDone: 0, strikesBefore: QuickshotPolicy.StrikesToTag - 1, alreadyTagged: false, hasDeclined: true, denialAlreadySpent: false, out strikes),
+			"a standing denial should withhold the tag once");
+		AssertEqual(0, strikes, "the reprieve restarts the count");
+
+		// Once spent, denying again changes nothing - otherwise always answering "I'm not a
+		// quickshot" would defeat the feature permanently.
+		AssertEqual(QuickshotFinishOutcome.TagEarned,
+			QuickshotPolicy.Evaluate(illegal: false, strokingMeasured: true, secondsLasted: 10, edgesDone: 0, strikesBefore: QuickshotPolicy.StrikesToTag - 1, alreadyTagged: false, hasDeclined: true, denialAlreadySpent: true, out strikes),
+			"a spent denial must not withhold the tag again");
+		AssertEqual(QuickshotPolicy.StrikesToTag, strikes, "the earning strike should still be counted");
 	}
 
 	private static void QuickshotTagBridgesLegacyFlagAndSetting()
