@@ -123,6 +123,9 @@ public sealed class BulkMoveResult
 	public int SkippedCount { get; set; }
 
 	public int RenamedCount { get; set; }
+
+	/// <summary>Files that could not be moved (locked, denied); the rest of the batch still ran.</summary>
+	public int FailedCount { get; set; }
 }
 
 public sealed class MediaCatalogSnapshot

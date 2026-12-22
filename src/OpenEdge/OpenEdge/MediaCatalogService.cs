@@ -348,7 +348,20 @@ public sealed class MediaCatalogService
 				{
 					result.RenamedCount++;
 				}
-				File.Move(sourcePath, destinationPath);
+				try
+				{
+					File.Move(sourcePath, destinationPath);
+				}
+				catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+				{
+					// One locked or denied file used to throw straight out of the batch. Files
+					// already moved stayed moved, but SaveIdentityStore below was never reached,
+					// so their tags were left pointing at paths that no longer existed and were
+					// lost on the next reload. Skip this one and finish the batch.
+					SessionTraceLogger.Error("media-move", "could not move " + sourcePath, ex);
+					result.FailedCount++;
+					continue;
+				}
 				string destinationRelativePath = RuntimePaths.ToRuntimeRelativePath(destinationPath);
 				if (snapshot.IdentitiesByPath.TryGetValue(relativePath, out MediaIdentityRecord identity))
 				{

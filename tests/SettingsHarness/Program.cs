@@ -48,6 +48,7 @@ internal static class Program
 		Run("media identities preserve tags across source move", MediaIdentitiesPreserveTagsAcrossSourceMove);
 		Run("duplicate fingerprints do not steal tags", DuplicateFingerprintsDoNotStealTags);
 		Run("bulk move collision rename preserves identity", BulkMoveCollisionRenamePreservesIdentity);
+		Run("bulk move survives one locked file", BulkMoveSurvivesOneLockedFile);
 		Run("external delete readd does not duplicate identity", ExternalDeleteReaddDoesNotDuplicateIdentity);
 		Run("tag save tolerates externally deleted media", TagSaveToleratesExternallyDeletedMedia);
 		Run("image safety allows valid jpeg marker layout", ImageSafetyAllowsValidJpegMarkerLayout);
@@ -1108,6 +1109,40 @@ internal static class Program
 		string movedPath = catalog.Snapshot.IdentitiesById.Values.First((MediaIdentityRecord identity) => string.Equals(identity.Tags, "Solo", StringComparison.Ordinal)).CurrentRelativePath;
 		AssertTrue(movedPath.StartsWith("\\bulk-destination\\collision", StringComparison.OrdinalIgnoreCase), "moved identity should point at collision-renamed destination");
 		AssertEqual("Solo", catalog.GetTags(movedPath), "bulk move collision rename should preserve identity tags");
+	}
+
+	private static void BulkMoveSurvivesOneLockedFile()
+	{
+		Directory.CreateDirectory(RuntimePaths.ImagesDir);
+		// Keep the destination inside the images source, otherwise the moved file is simply
+		// outside the catalog after a reload and the tag assertion would prove nothing.
+		string destination = Path.Combine(RuntimePaths.ImagesDir, "locked-destination");
+		Directory.CreateDirectory(destination);
+		string lockedPath = Path.Combine(RuntimePaths.ImagesDir, "locked.jpg");
+		File.WriteAllBytes(lockedPath, CreateBytes(70_000, 61));
+		File.WriteAllBytes(Path.Combine(RuntimePaths.ImagesDir, "movable.jpg"), CreateBytes(70_000, 62));
+		MediaCatalogService catalog = new MediaCatalogService();
+		catalog.Reload();
+		catalog.SetTags("\\images\\locked.jpg", "Girl");
+		catalog.SetTags("\\images\\movable.jpg", "Solo");
+
+		BulkMoveResult result;
+		// Hold one file open so its move fails the way a file in use by another process would.
+		using (FileStream _ = new FileStream(lockedPath, FileMode.Open, FileAccess.Read, FileShare.None))
+		{
+			result = catalog.MoveMedia(new string[] { "\\images\\locked.jpg", "\\images\\movable.jpg" }, destination);
+		}
+
+		// The batch used to throw out on the first failure, after files had already moved but
+		// before the tag index was saved, losing their tags on the next reload.
+		AssertEqual(1, result.FailedCount, "the locked file should be reported as failed");
+		AssertEqual(1, result.MovedCount, "the other file should still have moved");
+		AssertTrue(File.Exists(lockedPath), "the locked file should remain where it was");
+
+		MediaCatalogService reopened = new MediaCatalogService();
+		reopened.Reload();
+		AssertEqual("Solo", reopened.GetTags("\\images\\locked-destination\\movable.jpg"), "the moved file should keep its tags across a reload");
+		AssertEqual("Girl", reopened.GetTags("\\images\\locked.jpg"), "the file that stayed put should keep its tags");
 	}
 
 	private static void ExternalDeleteReaddDoesNotDuplicateIdentity()

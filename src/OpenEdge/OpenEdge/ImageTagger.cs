@@ -565,6 +565,13 @@ public partial class ImageTagger : Page, IComponentConnector
 		}));
 	}
 
+	// A file that could not be moved is otherwise invisible to the user, who would just find it
+	// still sitting in the old folder.
+	private static string FormatMoveFailures(BulkMoveResult result)
+	{
+		return (result.FailedCount > 0) ? ("\nCould not be moved: " + result.FailedCount) : "";
+	}
+
 	private void UpdateLocalTagCache(string relativePath, string tagString)
 	{
 		// Keep the browser's own tag snapshot in step with the edit, so its tag column and tag
@@ -1545,7 +1552,7 @@ public partial class ImageTagger : Page, IComponentConnector
 			{
 				return mediaCatalog.MoveMedia(selectedPaths, destinationFolder);
 			});
-			SessionTraceLogger.Info("bulk-move", "move complete requested=" + result.RequestedCount + " moved=" + result.MovedCount + " skipped=" + result.SkippedCount + " renamed=" + result.RenamedCount);
+			SessionTraceLogger.Info("bulk-move", "move complete requested=" + result.RequestedCount + " moved=" + result.MovedCount + " skipped=" + result.SkippedCount + " renamed=" + result.RenamedCount + " failed=" + result.FailedCount);
 			SessionTraceLogger.Memory("bulk-move", "after file move before refresh");
 		}
 		catch (Exception ex)
@@ -1563,13 +1570,13 @@ public partial class ImageTagger : Page, IComponentConnector
 			selectedBrowserMediaPaths.Clear();
 			UpdateBrowserSelectionStatus();
 			SessionTraceLogger.Memory("bulk-move", "after refresh");
-			MessageBox.Show("Move complete.\n\nRequested: " + result.RequestedCount + "\nMoved: " + result.MovedCount + "\nSkipped: " + result.SkippedCount + "\nCollision renamed: " + result.RenamedCount, "OpenEdge", MessageBoxButton.OK, MessageBoxImage.Information);
+			MessageBox.Show("Move complete.\n\nRequested: " + result.RequestedCount + "\nMoved: " + result.MovedCount + "\nSkipped: " + result.SkippedCount + "\nCollision renamed: " + result.RenamedCount + FormatMoveFailures(result), "OpenEdge", MessageBoxButton.OK, MessageBoxImage.Information);
 		}
 		catch (Exception ex)
 		{
 			SessionTraceLogger.Error("bulk-move-refresh", "post-move refresh failed after successful file move", ex);
 			SessionTraceLogger.Memory("bulk-move-refresh", "after refresh failure");
-			MessageBox.Show("Files were moved, but refreshing the browser failed.\n\nRequested: " + result.RequestedCount + "\nMoved: " + result.MovedCount + "\nSkipped: " + result.SkippedCount + "\nCollision renamed: " + result.RenamedCount + "\n\nRefresh error:\n" + ex.Message, "Bulk move completed with refresh error", MessageBoxButton.OK, MessageBoxImage.Warning);
+			MessageBox.Show("Files were moved, but refreshing the browser failed.\n\nRequested: " + result.RequestedCount + "\nMoved: " + result.MovedCount + "\nSkipped: " + result.SkippedCount + "\nCollision renamed: " + result.RenamedCount + FormatMoveFailures(result) + "\n\nRefresh error:\n" + ex.Message, "Bulk move completed with refresh error", MessageBoxButton.OK, MessageBoxImage.Warning);
 		}
 		finally
 		{
