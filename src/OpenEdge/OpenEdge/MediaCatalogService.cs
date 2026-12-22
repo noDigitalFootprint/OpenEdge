@@ -27,6 +27,13 @@ public sealed class MediaCatalogService
 
 	private readonly object reloadGate = new object();
 
+	// Every read and write of media-tag-index.json goes through this. snapshotLock and reloadGate
+	// are NOT enough on their own: SetTags saves the index while holding snapshotLock, ReloadCore
+	// saves it while holding reloadGate, and the two can run at once. That collision is the single
+	// most common error in the app's own trace logs - 61 of 75 unobserved task exceptions are
+	// "the process cannot access the file ... media-tag-index.json".
+	private readonly object identityFileGate = new object();
+
 	public MediaCatalogService()
 	{
 		sourcesFilePath = Path.Combine(RuntimePaths.RuntimeRoot, "media-sources.json");
@@ -807,6 +814,14 @@ public sealed class MediaCatalogService
 	// fall back to it, so a bad write can never cost the whole tag library.
 	private MediaIdentityStore LoadIdentityStore()
 	{
+		lock (identityFileGate)
+		{
+			return LoadIdentityStoreLocked();
+		}
+	}
+
+	private MediaIdentityStore LoadIdentityStoreLocked()
+	{
 		// No index at all is a legitimate fresh start, so do NOT reach for the backup there -
 		// that would resurrect tags the user deliberately cleared. The backup exists only to
 		// rescue an index that is present but unreadable.
@@ -876,6 +891,14 @@ public sealed class MediaCatalogService
 		{
 			WriteIndented = true
 		});
+		lock (identityFileGate)
+		{
+			SaveIdentityStoreLocked(json);
+		}
+	}
+
+	private void SaveIdentityStoreLocked(string json)
+	{
 		string tempPath = identityFilePath + ".tmp";
 		try
 		{

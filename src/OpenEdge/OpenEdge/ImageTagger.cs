@@ -563,6 +563,9 @@ public partial class ImageTagger : Page, IComponentConnector
 
 	private void UpdateLocalTagCache(string relativePath, string tagString)
 	{
+		// Keep the browser's own tag snapshot in step with the edit, so its tag column and tag
+		// filter do not go stale until the next full reload.
+		mediaBrowser?.UpdateTagsFor(relativePath, tagString);
 		int num = tagNames.IndexOf(relativePath);
 		if (string.IsNullOrWhiteSpace(tagString))
 		{

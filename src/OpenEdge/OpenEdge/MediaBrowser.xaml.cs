@@ -831,6 +831,33 @@ public partial class MediaBrowser : UserControl, INotifyPropertyChanged
         BeginLoadMedia();
     }
 
+    /// <summary>
+    /// Applies a single tag edit to the browser's view. _tagMap is built once by LoadMediaAsync,
+    /// so without this a tag saved in the tagger left the browser's tag column and tag filter
+    /// showing the old value until the next full reload - and a full reload here would rescan
+    /// every media folder from disk just to change one string.
+    /// </summary>
+    public void UpdateTagsFor(string relativePath, string tags)
+    {
+        if (string.IsNullOrEmpty(relativePath))
+        {
+            return;
+        }
+        Dispatcher.InvokeAsync(delegate
+        {
+            if (string.IsNullOrWhiteSpace(tags))
+            {
+                _tagMap.Remove(relativePath);
+            }
+            else
+            {
+                _tagMap[relativePath] = tags;
+            }
+            // Re-apply so a tag-filtered view adds or drops this item immediately.
+            ApplyFilter();
+        });
+    }
+
     public void EnableThumbnails(int thumbnailSize)
     {
         ThumbnailSize = thumbnailSize;
