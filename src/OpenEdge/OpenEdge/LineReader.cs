@@ -108,8 +108,13 @@ public partial class LineReader : Window, IComponentConnector
 		}
 	}
 
+	// Public and safe to call again, which is what you would want after enabling or disabling a
+	// mod. It used to append without clearing, so a second call duplicated every root and every
+	// block in every script along with it; a root reachable both as a Lines subfolder and as an
+	// enabled mod was doubled even on the first call.
 	public void getMods()
 	{
+		mods.Clear();
 		if (!Directory.Exists(RuntimePaths.LinesDir))
 		{
 			Directory.CreateDirectory(RuntimePaths.LinesDir);
@@ -120,12 +125,20 @@ public partial class LineReader : Window, IComponentConnector
 			string text = directories[i] + "\\";
 			if (Directory.Exists(text + "Scripts") && Directory.Exists(text + "Vocab"))
 			{
-				mods.Add(text);
+				addModRoot(text);
 			}
 		}
 		foreach (string enabledLineRoot in ModService.GetEnabledLineRoots())
 		{
-			mods.Add(enabledLineRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar);
+			addModRoot(enabledLineRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar);
+		}
+	}
+
+	private void addModRoot(string root)
+	{
+		if (!mods.Contains(root, StringComparer.OrdinalIgnoreCase))
+		{
+			mods.Add(root);
 		}
 	}
 
